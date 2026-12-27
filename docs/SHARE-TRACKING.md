@@ -421,16 +421,9 @@ no identity to authenticate with, so NIP-42 is not available to this feature.
   only moves earlier, so a second recording would leave the observer looking at
   the first one's figures forever. Following several recordings would require an
   activity identifier on the wire and a reset path in the viewer.
-- **One share follows exactly one recording, and says when it ends.** When the
-  bound recording stops — or the user stops sharing — the publisher sends a last
-  update carrying `f`, refreshes the snapshot so a late opener reads it too, and
-  only then closes the sockets. Tearing down first would cut that update in
-  flight. A leaked link therefore cannot stream a *later* recording, which is the
-  privacy property arming had to preserve.
+- **One share follows exactly one recording, and says when it ends.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes, attempts a last update carrying `f` and a snapshot refresh, then closes the sockets. It waits at most five seconds for the final publish queue. A leaked link cannot stream a *later* recording.
 
-  One consequence worth stating: if the recording ends while a password is still
-  being derived, which takes seconds, the share does not fail. It stays armed and
-  will follow the next recording instead.
+  If a recording ends during password derivation, the share is cancelled without creating a link or contacting relays. This also applies if the recording started during derivation. A share only stays armed for a future recording if no recording began or was already running during derivation.
 - **A production build must set `SHARE_VIEWER_URL`.** Without a canonical HTTPS
   viewer origin the live-share control is hidden rather than generating a broken
   or insecure link. HTTP is accepted only for loopback development URLs.

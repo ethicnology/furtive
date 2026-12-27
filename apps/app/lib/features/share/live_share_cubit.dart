@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:wall_clock/wall_clock.dart';
@@ -9,6 +10,7 @@ import 'package:activities/activities.dart';
 import 'package:recording_session/recording_session.dart';
 import 'package:furtive_share/furtive_share.dart';
 import 'package:nostr/nostr.dart';
+import 'package:web_socket_channel/io.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
 const shareViewerUrl = String.fromEnvironment(
@@ -59,16 +61,36 @@ abstract interface class LiveShareRelay {
 }
 
 typedef LiveShareRelayConnector = Future<LiveShareRelay> Function(String url);
+typedef LiveShareUpdateEncryptor =
+    Future<String> Function({
+      required ShareUpdate update,
+      required String publisherSecretKey,
+      required String recipientPublicKey,
+    });
 
 class WebSocketLiveShareRelay implements LiveShareRelay {
   WebSocketLiveShareRelay._(this._channel);
 
   final WebSocketChannel _channel;
 
-  static Future<LiveShareRelay> connect(String url) async {
-    final channel = WebSocketChannel.connect(Uri.parse(url));
-    await channel.ready;
-    return WebSocketLiveShareRelay._(channel);
+  static Future<LiveShareRelay> connect(
+    String url, {
+    Duration connectTimeout = const Duration(seconds: 10),
+  }) async {
+    final uri = Uri.parse(url);
+    final client = HttpClient();
+    final channel = IOWebSocketChannel.connect(uri, customClient: client);
+    try {
+      await channel.ready.timeout(connectTimeout);
+      return WebSocketLiveShareRelay._(channel);
+    } on TimeoutException {
+      // Closing the sink alone cannot interrupt a stalled HTTP upgrade.
+      unawaited(channel.sink.close().catchError((Object _) {}));
+      rethrow;
+    } finally {
+      // Successfully upgraded sockets are already detached from the client.
+      client.close(force: true);
+    }
   }
 
   @override
@@ -88,12 +110,16 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     LiveShareRelayConnector? relayConnector,
     Clock? clock,
     Random? random,
+    Duration publishFlushTimeout = const Duration(seconds: 5),
+    LiveShareUpdateEncryptor encryptUpdate = encryptShareUpdate,
     String viewerBase = shareViewerUrl,
     List<String>? relayUrls,
   }) : _recording = recording,
        _connectRelay = relayConnector ?? WebSocketLiveShareRelay.connect,
        _clock = clock ?? const SystemClock(),
        _random = random ?? Random.secure(),
+       _publishFlushTimeout = publishFlushTimeout,
+       _encryptUpdate = encryptUpdate,
        viewerBase = viewerBase.trim(),
        relayUrls = List.unmodifiable(
          relayUrls ??
@@ -109,11 +135,16 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   static const liveCadence = Duration(seconds: 10);
   static const snapshotCadence = Duration(seconds: 30);
   static const shareLifetime = Duration(hours: 12);
+  static final _unsafeRelayReasonCharacters = RegExp(
+    r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
+  );
 
   final RecordingSession _recording;
   final LiveShareRelayConnector _connectRelay;
   final Clock _clock;
   final Random _random;
+  final Duration _publishFlushTimeout;
+  final LiveShareUpdateEncryptor _encryptUpdate;
   final String viewerBase;
   final List<String> relayUrls;
 
@@ -125,15 +156,38 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   final Set<String> _rejectedRelays = {};
   _LiveShareSession? _session;
   Future<void> _publishQueue = Future.value();
+  int _generation = 0;
+  String? _trackedStartingActivityId;
+  bool _startingActivityEnded = false;
 
   bool get isConfigured => viewerBase.isNotEmpty && relayUrls.isNotEmpty;
 
-  Future<String> start({String? password}) async {
-    if (state.isActive) return state.link!;
+  /// Creates a share link, or returns null if the start was cancelled.
+  Future<String?> start({String? password}) async {
+    if (isClosed) return null;
+    if (state.isActive) {
+      return _session?.finishing == false ? state.link : null;
+    }
     if (!isConfigured) {
       throw StateError(
         'Live sharing is not configured in this build (SHARE_VIEWER_URL).',
       );
+    }
+
+    final generation = ++_generation;
+    _trackedStartingActivityId = _recording.state.activity?.id;
+    _startingActivityEnded = false;
+
+    bool cancelled() {
+      if (isClosed || _generation != generation || _startingActivityEnded) {
+        return true;
+      }
+      final tracked = _trackedStartingActivityId;
+      if (tracked != null && _recording.state.activity?.id != tracked) {
+        emit(const LiveShareState());
+        return true;
+      }
+      return false;
     }
 
     emit(
@@ -152,6 +206,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
               secret: secret,
               password: password,
             ));
+      if (cancelled()) return null;
       final publisher = Keys.generate();
       final link = ShareLink(
         publisherPublicKey: publisher.public,
@@ -165,10 +220,6 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         topic: derived.topic,
         expiresAt: _clock.nowUtc().add(shareLifetime),
       );
-      // Read the recording state after derivation rather than before: a
-      // password costs seconds, and a recording may have started or ended in
-      // the meantime. Finding none is no longer a failure — the share simply
-      // stays armed until one begins.
       _bindActivity(session, _recording.state.activity);
       emit(
         LiveShareState(
@@ -183,6 +234,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       _onRecordingState(_recording.state);
       return link;
     } on Object catch (error, trace) {
+      if (cancelled()) return null;
       logs.severe('Start live share', error: error, trace: trace);
       _session = null;
       emit(
@@ -194,9 +246,15 @@ class LiveShareCubit extends Cubit<LiveShareState> {
 
   /// Ends the share, telling observers before the sockets close.
   Future<void> stop() async {
+    _generation++;
     final session = _session;
-    if (session != null) await _notifyEnd(session);
-    await _teardown();
+    if (session?.finishing ?? false) return;
+    try {
+      if (session != null) await _notifyEnd(session);
+    } finally {
+      // An expired share may already have torn itself down while flushing.
+      if (_session == session) await _teardown();
+    }
   }
 
   /// Publishes one last update marking the share as over, and waits for it to
@@ -208,8 +266,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   /// afterwards reads "ended" instead of waiting for a position that will never
   /// come.
   Future<void> _notifyEnd(_LiveShareSession session) async {
-    if (session.finishing || session.history.isEmpty) return;
     session.finishing = true;
+    if (session.history.isEmpty) return;
     final last = session.history.last;
     _queueUpdate(
       session,
@@ -222,13 +280,19 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       ),
       forceSnapshot: true,
     );
-    await _publishQueue;
+    try {
+      await _publishQueue.timeout(_publishFlushTimeout);
+    } on TimeoutException {
+      logs.warning('Timed out flushing the final live share update');
+    }
   }
 
   /// Tears down without notifying, for the cases where there is nobody left to
   /// tell: an expired share, a failed start, a cubit being disposed.
   Future<void> _teardown() async {
+    _generation++;
     _session = null;
+    _publishQueue = Future.value();
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
@@ -325,7 +389,12 @@ class LiveShareCubit extends Cubit<LiveShareState> {
           reason.contains('blocked')) {
         _rejectRelay(session, url, 'Relay rejected anonymous publishing: $url');
       } else {
-        _emitRelayHealth(error: 'Relay rejected an update: ${result.message}');
+        final sanitized = result.message.replaceAll(
+          _unsafeRelayReasonCharacters,
+          '',
+        );
+        final displayReason = String.fromCharCodes(sanitized.runes.take(120));
+        _emitRelayHealth(error: 'Relay rejected an update: $displayReason');
       }
     } on Object {
       // A relay is untrusted and may send unrelated or malformed frames.
@@ -392,7 +461,21 @@ class LiveShareCubit extends Cubit<LiveShareState> {
 
   void _onRecordingState(RecordingState recording) {
     final session = _session;
-    if (session == null) return;
+    if (session == null) {
+      if (state.isStarting) {
+        final activityId = recording.activity?.id;
+        final tracked = _trackedStartingActivityId;
+        if (tracked == null) {
+          _trackedStartingActivityId = activityId;
+        } else if (activityId != tracked) {
+          _startingActivityEnded = true;
+          _generation++;
+          emit(const LiveShareState());
+        }
+      }
+      return;
+    }
+    if (session.finishing) return;
     final activity = recording.activity;
 
     // Armed and waiting: the absence of a recording is the normal state here,
@@ -505,7 +588,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       await _teardown();
       return;
     }
-    final content = await encryptShareUpdate(
+    final content = await _encryptUpdate(
       update: update,
       publisherSecretKey: session.publisher.secret,
       recipientPublicKey: session.recipientPublicKey,
@@ -602,6 +685,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
 
   @override
   Future<void> close() async {
+    _generation++;
     await _recordingSubscription.cancel();
     // Deliberately not stop(): a disposed cubit must not wait on the network,
     // and the process is on its way out anyway.

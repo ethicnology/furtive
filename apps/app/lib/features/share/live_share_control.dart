@@ -57,6 +57,9 @@ class LiveShareControl extends StatelessWidget {
     try {
       final link =
           sharing.state.link ?? await sharing.start(password: password);
+      if (link == null || !context.mounted || sharing.state.link != link) {
+        return;
+      }
       final result = await SharePlus.instance.share(ShareParams(text: link));
       if (context.mounted &&
           sharing.state.isActive &&
@@ -181,7 +184,7 @@ class LiveShareControl extends StatelessWidget {
                   obscureText: obscurePassword,
                   autocorrect: false,
                   enableSuggestions: false,
-                  autofillHints: const [AutofillHints.newPassword],
+                  autofillHints: null,
                   decoration: InputDecoration(
                     labelText: l10n.liveSharePassword,
                     prefixIcon: const Icon(Icons.lock_outline_rounded),
