@@ -3,6 +3,33 @@ import 'package:furtive_share/furtive_share.dart';
 const viewerMaximumUpdateAge = Duration(minutes: 15);
 const viewerMaximumFutureSkew = Duration(minutes: 2);
 const maxRawShareFragmentLength = ShareLink.maxFragmentLength * 3 + 16;
+const viewerStaleAfter = Duration(seconds: 20);
+
+Duration? viewerFixAge(DateTime? lastFixAt, DateTime now) {
+  if (lastFixAt == null) return null;
+  final age = now.difference(lastFixAt);
+  return age.isNegative ? Duration.zero : age;
+}
+
+Duration? viewerDisplayedElapsed({
+  required DateTime now,
+  required DateTime? startedAt,
+  required DateTime? lastFixAt,
+  required SharePointStatus? status,
+  required bool finished,
+  required Duration previous,
+}) {
+  if (startedAt == null || lastFixAt == null) return null;
+  final advancing =
+      !finished &&
+      status != SharePointStatus.signalLost &&
+      viewerFixAge(lastFixAt, now)! < viewerStaleAfter;
+  final end = advancing && now.isAfter(lastFixAt) ? now : lastFixAt;
+  final elapsed = end.difference(startedAt);
+  // Ignore clock corrections while advancing, but freeze at the last actual
+  // fix when continuity is lost, even if it is behind the estimate.
+  return advancing && elapsed < previous ? previous : elapsed;
+}
 
 enum ViewerUpdateResult { accepted, duplicate, tooOld, tooFarInFuture }
 

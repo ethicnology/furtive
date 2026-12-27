@@ -1,6 +1,6 @@
 import 'dart:io';
 
-/// Compiles the web viewer and packages it with verified Leaflet assets.
+/// Compiles the web viewer and packages its verified basemap renderer assets.
 ///
 /// Same-origin by default, so a self-hosted viewer contacts no third-party
 /// tile host. Overriding VIEWER_TILE_URL points the basemap at a public
@@ -8,7 +8,7 @@ import 'dart:io';
 /// documented in docs/SHARE-TRACKING.md.
 Future<void> main(List<String> args) async {
   final tileUrl =
-      Platform.environment['VIEWER_TILE_URL'] ?? '/tiles/{z}/{x}/{y}.png';
+      Platform.environment['VIEWER_TILE_URL'] ?? '/tiles/{z}/{x}/{y}.mvt';
   final output = args.isNotEmpty ? args.first : 'build/viewer';
   Directory(output).createSync(recursive: true);
 
