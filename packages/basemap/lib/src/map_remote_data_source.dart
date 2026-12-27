@@ -152,11 +152,11 @@ class MapRemoteDataSource {
     String? styleUrlBase,
   }) : _newClient = clientFactory ?? http.Client.new,
        _apiKey = apiKey ?? _protomapsKey,
-       _normalizedBase = _normalizeBase(styleUrlBase ?? _protomapsUrl);
+       _styleUrlBase = (styleUrlBase ?? _protomapsUrl).trim();
 
   final http.Client Function() _newClient;
   final String _apiKey;
-  final String _normalizedBase;
+  final String _styleUrlBase;
 
   /// Resolves the basemap style URL to hand to the renderer, or null to render
   /// tile-less.
@@ -183,13 +183,17 @@ class MapRemoteDataSource {
       logs.warning('getStyleUrl: map tiles disabled in preferences');
       return null;
     }
-    if (_normalizedBase.isEmpty || _normalizedBase.toLowerCase() == 'none') {
+    final normalizedBase = _normalizeBase(_styleUrlBase);
+    if (normalizedBase.isEmpty || normalizedBase.toLowerCase() == 'none') {
       logs.warning('getStyleUrl: map tiles disabled by PROTOMAPS_URL');
       return null;
     }
 
-    final isBullBasemap = _normalizedBase == defaultBasemapStyleUrlBase;
-    if (isBullBasemap && _apiKey.isNotEmpty) {
+    final base = Uri.parse(_styleUrlBase);
+    final isBullBasemap = normalizedBase == defaultBasemapStyleUrlBase;
+    final isDefaultHost =
+        base.host == Uri.parse(defaultBasemapStyleUrlBase).host;
+    if (isDefaultHost && _apiKey.isNotEmpty) {
       logs.warning(
         'getStyleUrl: ignoring PROTOMAPS_KEY for the default basemap',
       );
@@ -200,15 +204,28 @@ class MapRemoteDataSource {
         : resolved;
     final effectiveTheme = normalizeSelectableMapTheme(
       theme,
-      styleUrlBase: _normalizedBase,
+      styleUrlBase: normalizedBase,
     );
-    final query = !isBullBasemap && _apiKey.isNotEmpty ? '?key=$_apiKey' : '';
-    final styleUrl = '$_normalizedBase/${effectiveTheme.name}/$lang.json$query';
+    final basePath = base.path.replaceFirst(RegExp(r'/+$'), '');
+    var styleUri = base
+        .replace(path: '$basePath/${effectiveTheme.name}/$lang.json')
+        .removeFragment();
+    if (isDefaultHost && base.queryParametersAll.containsKey('key')) {
+      styleUri = styleUri.replace(
+        queryParameters: {...base.queryParametersAll}..remove('key'),
+      );
+    } else if (!isDefaultHost && _apiKey.isNotEmpty) {
+      styleUri = styleUri.replace(
+        queryParameters: {...base.queryParametersAll, 'key': _apiKey},
+      );
+    }
+    final styleUrl = styleUri.toString();
     logs.info('getStyleUrl: validating style ${_redactKey(styleUrl)}');
 
-    final String styleText;
+    final Object? styleJson;
     try {
-      styleText = await _httpGet(styleUrl);
+      final styleText = await _httpGet(styleUrl);
+      styleJson = await compute(jsonDecode, styleText);
     } on MapStyleUnreachable catch (error) {
       // Unreachable now is not the same as unusable. The validation below
       // exists because maplibre reports no style-load failure, so a bad key
@@ -220,8 +237,10 @@ class MapRemoteDataSource {
       // is sitting on the device.
       logs.warning('getStyleUrl: unvalidated, host unreachable ($error)');
       return styleUrl;
+    } on FormatException {
+      // A parse error can include the response body, which may echo the key.
+      throw 'Protomaps style is not valid UTF-8 JSON: ${_redactKey(styleUrl)}';
     }
-    final styleJson = await compute(jsonDecode, styleText);
     if (styleJson is! Map<String, dynamic>) {
       throw 'Protomaps style is not a JSON object: ${_redactKey(styleUrl)}';
     }
@@ -237,9 +256,20 @@ class MapRemoteDataSource {
     return styleUrl;
   }
 
-  // Strip the API key before a URL goes into a thrown/logged error string.
-  static String _redactKey(String url) =>
-      url.replaceAll(RegExp(r'key=[^&]*'), 'key=***');
+  // Transport exceptions can include the URL or quote the decoded key in
+  // their message. Redact the known value before matching query parameters.
+  String _redactKey(String text) {
+    if (_apiKey.isNotEmpty) {
+      text = text
+          .replaceAll(Uri.encodeQueryComponent(_apiKey), '***')
+          .replaceAll(Uri.encodeComponent(_apiKey), '***')
+          .replaceAll(_apiKey, '***');
+    }
+    return text.replaceAllMapped(
+      RegExp(r'([?&]key=)[^&#\s),]*'),
+      (match) => '${match[1]}***',
+    );
+  }
 
   // Cap every map resource fetch (TileJSON, style, sprites, tiles) so a hung
   // Protomaps connection can't leave the map-setup future pending forever.
