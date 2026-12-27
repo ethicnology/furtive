@@ -8,12 +8,14 @@ plugins {
 val androidMinSdk = (project.properties["android.minSdk"] as String).toInt()
 val androidCompileSdk = (project.properties["android.compileSdk"] as String).toInt()
 val androidTargetSdk = (project.properties["android.targetSdk"] as String).toInt()
+val androidBuildToolsVersion = project.properties["android.buildToolsVersion"] as String
 val androidNdkVersion = project.properties["android.ndkVersion"] as String
 val androidJvmTarget = JavaVersion.toVersion(project.properties["android.jvmTarget"] as String)
 
 android {
     namespace = "com.ethicnology.furtive"
     compileSdk = androidCompileSdk
+    buildToolsVersion = androidBuildToolsVersion
     ndkVersion = androidNdkVersion
 
     compileOptions {
