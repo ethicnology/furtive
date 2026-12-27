@@ -6,6 +6,7 @@ import 'package:platform_services/platform_services.dart';
 import 'package:furtive/app/global.dart';
 import 'package:furtive/app/legacy_preferences.dart';
 import 'package:furtive/app/locale_cubit.dart';
+import 'package:furtive/app/lock_screen_controller.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/offline_maps/map_storage.dart';
 import 'package:furtive/features/offline_maps/offline_maps_cubit.dart';
@@ -105,24 +106,19 @@ void main() {
       // On first launch the row doesn't exist yet (beforeOpen runs lazily on
       // first query), so fetch() may throw — fall back to system locale.
       Locale? storedLocale;
-      var showOnLockScreen = true;
       try {
         final prefs = await PreferencesRepository().fetch();
         if (prefs.uiLocale != null) {
           storedLocale = parseLocaleTag(prefs.uiLocale!);
         }
-        showOnLockScreen = prefs.showOnLockScreen;
       } catch (e, st) {
         logs.warning('Failed to read locale preference', error: e, trace: st);
       }
       getIt.registerSingleton<LocaleCubit>(LocaleCubit(storedLocale));
 
-      // Android only (no-op elsewhere): apply the stored lock-screen
-      // visibility preference. The manifest's showWhenLocked="true" is only
-      // the cold-start default, matching this preference's own true
-      // default — this call only has an observable effect once the user has
-      // actually turned the preference off. See docs/AUDIT-2026-07.md §5.
-      unawaited(LockScreenFacade().setShowWhenLocked(showOnLockScreen));
+      // Watch the persisted preference after the handover, before the UI can
+      // start or resume a recording.
+      getIt<LockScreenController>();
 
       // iOS only (no-op elsewhere): exclude the SQLite DB and the log file
       // from the iCloud/iTunes backup, matching Android's manifest-level
