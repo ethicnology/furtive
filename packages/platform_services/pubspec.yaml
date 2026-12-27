@@ -14,8 +14,8 @@ dependencies:
   flutter:
     sdk: flutter
   path: ^1.9.1
-  path_provider: ^2.1.6
-  share_plus: ^13.3.0
+  path_provider: ^2.1.7
+  share_plus: ^13.3.1
 
 dev_dependencies:
   flutter_lints: ^6.0.0

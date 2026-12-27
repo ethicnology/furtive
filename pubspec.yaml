@@ -36,15 +36,15 @@ dev_dependencies:
     path: packages/furtive_share
 
   # Task orchestration across the workspace members.
-  melos: ^8.9.0
+  melos: ^8.11.1
 
   # tool/check_architecture.dart parses every member's imports.
-  analyzer: ^13.0.0
+  analyzer: ^14.8.0
   path: ^1.9.1
   yaml: ^3.1.4
 
   # tool/format_dart_coverage.dart converts pure-Dart hitmaps to lcov.
-  coverage: ^1.15.1
+  coverage: ^1.16.2
 
 # Every task below runs the SDK from the PATH, so it is identical in CI,
 # which installs Flutter directly, and locally, where `fvm exec` puts the
@@ -118,7 +118,7 @@ melos:
     generate:database:
       description: Generate drift and dart_mappable sources in dependency order.
       exec:
-        command: dart run build_runner build --delete-conflicting-outputs --force-jit
+        command: dart run build_runner build --force-jit
         concurrency: 1
         failFast: true
         orderDependents: true
