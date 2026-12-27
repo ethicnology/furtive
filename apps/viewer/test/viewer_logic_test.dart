@@ -279,6 +279,10 @@ void main() {
 
       expect(state.add(ended, now: now), ViewerUpdateResult.tooOld);
       expect(state.points, isEmpty);
+      expect(state.lastFixAt, isNull);
+      expect(state.startedAt, isNull);
+      expect(state.distanceMeters, 0);
+      expect(state.elapsed, Duration.zero);
       expect(
         state.finished,
         isTrue,
