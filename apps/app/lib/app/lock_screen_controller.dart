@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:diagnostics/diagnostics.dart';
 import 'package:platform_services/platform_services.dart';
 import 'package:preferences/preferences.dart';
 import 'package:recording_session/recording_session.dart';
@@ -11,38 +12,56 @@ class LockScreenController {
     required RecordingSession recording,
     required PreferencesRepository preferences,
   }) : _isRecording = recording.state.activity != null {
-    _recordingSubscription = recording
-        .watch()
-        .map((state) => state.activity != null)
-        .distinct()
-        .listen((isRecording) {
-          _isRecording = isRecording;
-          _apply();
-        });
+    _recordingSubscription = recording.watch().listen(
+      (state) {
+        _isRecording = state.activity != null;
+        _apply();
+      },
+      onError: (Object error, StackTrace stack) {
+        _isRecording = false;
+        logs.severe('Lock screen recording watch', error: error, trace: stack);
+        _apply();
+      },
+    );
     // The first emission contains the stored preference (or its default).
-    _preferencesSubscription = preferences
-        .watch()
-        .map((prefs) => prefs.showOnLockScreen)
-        .distinct()
-        .listen((showOnLockScreen) {
-          _showOnLockScreen = showOnLockScreen;
-          _apply();
-        });
+    _preferencesSubscription = preferences.watch().listen(
+      (prefs) {
+        _showOnLockScreen = prefs.showOnLockScreen;
+        _apply();
+      },
+      onError: (Object error, StackTrace stack) {
+        _showOnLockScreen = false;
+        logs.severe(
+          'Lock screen preferences watch',
+          error: error,
+          trace: stack,
+        );
+        _apply();
+      },
+    );
     _apply();
   }
 
   final _lockScreen = LockScreenFacade();
-  late final StreamSubscription<bool> _recordingSubscription;
-  late final StreamSubscription<bool> _preferencesSubscription;
+  late final StreamSubscription<RecordingState> _recordingSubscription;
+  late final StreamSubscription<PreferencesEntity> _preferencesSubscription;
   bool _isRecording;
   bool _showOnLockScreen = false;
-  bool? _lastApplied;
+  bool? _lastRequested;
+  int _requestRevision = 0;
 
   void _apply() {
     final enabled = _showOnLockScreen && _isRecording;
-    if (_lastApplied == enabled) return;
-    _lastApplied = enabled;
-    unawaited(_lockScreen.setShowWhenLocked(enabled));
+    if (_lastRequested == enabled) return;
+    _lastRequested = enabled;
+    unawaited(_setVisibility(enabled, ++_requestRevision));
+  }
+
+  Future<void> _setVisibility(bool enabled, int revision) async {
+    final applied = await _lockScreen.setShowWhenLocked(enabled);
+    // A failed request can be retried on the next stream event, but an older
+    // reply must not invalidate a newer request.
+    if (!applied && revision == _requestRevision) _lastRequested = null;
   }
 
   Future<void> dispose() => Future.wait<void>([
