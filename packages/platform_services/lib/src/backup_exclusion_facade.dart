@@ -1,15 +1,14 @@
+import 'package:diagnostics/diagnostics.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
-/// Excludes on-device files from the iOS iCloud/iTunes backup via
+/// Excludes on-device files and directories from the iOS iCloud/iTunes backup via
 /// `NSURLIsExcludedFromBackupKey` (set natively in AppDelegate.swift).
 ///
 /// Android already opts the whole app out of backups (`allowBackup="false"`
 /// + `backup_rules.xml` / `data_extraction_rules.xml`); iOS has no manifest-
-/// level equivalent — every file under Documents is backed up by default —
-/// so without this, a "privacy-first, no cloud" tracker would still ship the
-/// full SQLite GPS history and the log file to iCloud on iOS. See
-/// docs/AUDIT-2026-07.md §5.
+/// level equivalent. Excluding a directory also excludes its current and
+/// future contents, including SQLite journals and sidecars.
 ///
 /// A no-op (does nothing, never throws) on every non-iOS platform: Android
 /// doesn't need it (manifest-level opt-out), and the desktop/web targets
@@ -17,16 +16,22 @@ import 'package:flutter/services.dart';
 class BackupExclusionFacade {
   static const _channel = MethodChannel('app.furtive/backup_exclusion');
 
-  /// Flags [paths] as excluded from backup. Paths that don't exist yet
-  /// (e.g. sqlite -wal/-shm sidecars before the first write) are silently
-  /// skipped by the native side. Best-effort: never throws, so a failure
-  /// here can never block app startup.
+  /// Flags existing [paths] as excluded from backup. Failures are logged
+  /// without throwing, so an exclusion failure cannot block startup.
   Future<void> excludeFromBackup(List<String> paths) async {
     if (defaultTargetPlatform != TargetPlatform.iOS) return;
     try {
-      await _channel.invokeMethod<List<Object?>>('excludeFromBackup', paths);
-    } catch (_) {
-      // Best-effort diagnostics-free failure — see class doc.
+      final flagged = await _channel.invokeMethod<List<Object?>>(
+        'excludeFromBackup',
+        paths,
+      );
+      final excluded = flagged?.toSet() ?? const <Object?>{};
+      final missing = paths.where((path) => !excluded.contains(path)).toList();
+      if (missing.isNotEmpty) {
+        logs.warning('iOS backup exclusion missed: ${missing.join(', ')}');
+      }
+    } catch (error, trace) {
+      logs.warning('iOS backup exclusion failed', error: error, trace: trace);
     }
   }
 }
