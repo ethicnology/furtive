@@ -9,18 +9,21 @@ browser viewer whose entire pitch is that it cannot reach a database or a sensor
 
 Tree-shaking is not a defence. It removes unreachable code, not a real import.
 
-So this check fails the build on the imports that would make the extraction
-impossible or the viewer dishonest. It is deliberately a denylist rather than an
-allowlist: the share layer legitimately needs dart:*, the nostr package,
-pointycastle, and the handful of pure-Dart files in lib/core it already depends
-on, and enumerating those would turn every honest addition into a chore.
+The import/export scan uses a denylist for platform and app APIs. The
+package's declared runtime dependencies are checked against a separate
+allowlist of approved crypto and wire packages.
 """
 
+import json
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
-SHARE_DIR = Path("packages/furtive_share/lib")
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SHARE_DIR = Path("packages/furtive_share")
+DIRECT_RUNTIME_ALLOWLIST = {"nostr", "pointycastle"}
 
 # Each entry is (import fragment, why it is refused here).
 FORBIDDEN = [
@@ -46,13 +49,63 @@ FORBIDDEN = [
 IMPORT = re.compile(r"""^\s*(?:import|export)\s+['"]([^'"]+)['"]""", re.M)
 
 
+def check_runtime_dependencies() -> bool:
+    dart = shutil.which("dart")
+    fvm = shutil.which("fvm")
+    if dart:
+        command = [dart]
+    elif fvm:
+        command = [fvm, "exec", "dart"]
+    else:
+        print("Cannot check share dependencies: neither dart nor fvm is on PATH")
+        return False
+
+    try:
+        result = subprocess.run(
+            [*command, "pub", "deps", "--json"],
+            cwd=REPO_ROOT,
+            check=True,
+            stdout=subprocess.PIPE,
+            text=True,
+        )
+        graph = json.loads(result.stdout)
+        share = next(p for p in graph["packages"] if p["name"] == "furtive_share")
+        # Pub reports the manifest's `dependencies:` section here. The
+        # `dependencies` JSON field also includes dev edges for workspace roots.
+        direct = share["directDependencies"]
+        if not isinstance(direct, list) or not all(
+            isinstance(package, str) for package in direct
+        ):
+            raise ValueError("invalid directDependencies in Dart Pub graph")
+    except (
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        StopIteration,
+        subprocess.CalledProcessError,
+    ) as error:
+        print(f"Cannot check {SHARE_DIR}/pubspec.yaml runtime dependencies: {error}")
+        return False
+
+    unexpected = set(direct) - DIRECT_RUNTIME_ALLOWLIST
+    if unexpected:
+        print(
+            f"{SHARE_DIR}/pubspec.yaml has unapproved runtime dependencies: "
+            f"{', '.join(sorted(unexpected))}"
+        )
+        return False
+    return True
+
+
 def main() -> int:
-    if not SHARE_DIR.is_dir():
-        print(f"{SHARE_DIR} does not exist; share boundary cannot be checked")
+    lib = SHARE_DIR / "lib"
+    if not (REPO_ROOT / lib).is_dir():
+        print(f"{lib} does not exist; share boundary cannot be checked")
         return 1
 
     failures = []
-    files = sorted(SHARE_DIR.rglob("*.dart"))
+    files = sorted((REPO_ROOT / lib).rglob("*.dart"))
     for path in files:
         for target in IMPORT.findall(path.read_text(encoding="utf-8")):
             for fragment, why in FORBIDDEN:
@@ -62,13 +115,16 @@ def main() -> int:
     if failures:
         print("Share-layer boundary violated:\n")
         for path, target, why in failures:
-            print(f"  {path}")
+            print(f"  {path.relative_to(REPO_ROOT)}")
             print(f"    imports {target}")
             print(f"    -> {why}\n")
         print(
             "Either move the code that needs this out of furtive_share, or "
             "change docs/SHARE-TRACKING.md and this list on purpose."
         )
+        return 1
+
+    if not check_runtime_dependencies():
         return 1
 
     print(f"Share-layer boundary intact ({len(files)} files)")
