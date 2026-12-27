@@ -58,6 +58,7 @@ void main() {
 
   LiveShareCubit buildCubit({
     String viewerBase = 'http://localhost:8080',
+    List<String> relayUrls = const ['wss://relay.example'],
     Duration publishFlushTimeout = const Duration(seconds: 5),
     LiveShareUpdateEncryptor encryptUpdate = encryptShareUpdate,
   }) => LiveShareCubit(
@@ -71,7 +72,7 @@ void main() {
     publishFlushTimeout: publishFlushTimeout,
     encryptUpdate: encryptUpdate,
     viewerBase: viewerBase,
-    relayUrls: const ['wss://relay.example'],
+    relayUrls: relayUrls,
   );
 
   Future<List<ShareUpdate>> decryptLiveUpdates(
@@ -96,6 +97,43 @@ void main() {
     }
     return updates;
   }
+
+  group('share configuration', () {
+    for (final viewer in ['', 'http://remote.example']) {
+      test('rejects viewer URL "$viewer"', () {
+        final cubit = buildCubit(viewerBase: viewer);
+        addTearDown(cubit.close);
+
+        expect(cubit.isConfigured, isFalse);
+      });
+    }
+
+    final invalidRelayLists = {
+      'no relays': <String>[],
+      'an empty relay URL': [''],
+      'a plaintext relay URL': ['ws://relay.example'],
+      'more than eight relays': [
+        for (var i = 0; i < 9; i++) 'wss://relay$i.example',
+      ],
+    };
+    for (final entry in invalidRelayLists.entries) {
+      test('rejects ${entry.key}', () {
+        final cubit = buildCubit(relayUrls: entry.value);
+        addTearDown(cubit.close);
+
+        expect(cubit.isConfigured, isFalse);
+      });
+    }
+
+    for (final viewer in ['https://viewer.example', 'http://localhost:8080']) {
+      test('accepts $viewer with a secure relay', () {
+        final cubit = buildCubit(viewerBase: viewer);
+        addTearDown(cubit.close);
+
+        expect(cubit.isConfigured, isTrue);
+      });
+    }
+  });
 
   test('refuses to create a link when the build has no viewer', () async {
     await startRecording();
