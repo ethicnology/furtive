@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:furtive/features/settings/widgets/app_version_widget.dart';
 import 'package:furtive/features/settings/widgets/support_developer_widget.dart';
 import 'package:furtive/l10n/app_localizations.dart';

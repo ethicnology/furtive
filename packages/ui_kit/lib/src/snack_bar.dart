@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Shows [bar], replacing whatever is already on screen rather than queueing
 /// behind it.

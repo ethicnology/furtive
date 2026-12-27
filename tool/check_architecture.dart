@@ -156,7 +156,12 @@ List<String> checkArchitecture(Directory root) {
             if (module.role == 'feature' &&
                 (value == 'package:flutter/material.dart' ||
                     value == 'package:flutter/cupertino.dart' ||
-                    {'material', 'cupertino'}.contains(target))) {
+                    {
+                      'material',
+                      'cupertino',
+                      'material_ui',
+                      'cupertino_ui',
+                    }.contains(target))) {
               errors.add('$relative: compose visual components through ui_kit');
             }
           } else if (uri.scheme.isEmpty) {

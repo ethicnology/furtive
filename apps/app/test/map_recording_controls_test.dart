@@ -1,5 +1,5 @@
 import 'package:activity_profile/activity_profile.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:furtive/features/map/widgets/hold_to_confirm_button.dart';
 import 'package:furtive/features/map/pages/map_recording_controls.dart';

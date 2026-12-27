@@ -1,5 +1,5 @@
 import 'package:diagnostics/diagnostics.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:furtive/app/global.dart';
 import 'package:furtive/labels/ui_languages.dart';
 import 'package:furtive/labels/map_theme_name.dart';

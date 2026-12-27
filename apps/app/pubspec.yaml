@@ -34,6 +34,7 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   intl: any # version pinned by flutter_localizations
+  material_ui: ^1.14.0
   collection: ^1.19.1 # stable mergeSort, used directly by activity_entity.dart
 
   # Map rendering, via MapLibre Native. Replaced the flutter_map +
