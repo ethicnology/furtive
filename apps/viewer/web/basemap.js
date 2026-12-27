@@ -61,7 +61,9 @@ window.createViewerBasemap = function (map, url, onUnavailable) {
   let notice = false;
   let retry = 0;
   let delay = 2000;
+  let redrawing = false;
   const requests = new Set();
+  const buffered = new Map();
   const failures = new Map();
   // The renderer ignores AbortError without logging or caching that result.
   const unavailableTile = () => new DOMException('Tile unavailable', 'AbortError');
@@ -119,42 +121,78 @@ window.createViewerBasemap = function (map, url, onUnavailable) {
       && y < Math.ceil(bounds.max.y / size);
   }
 
-  function syncNotice() {
-    for (const [key, tile] of failures) {
-      if (!visible(tile)) failures.delete(key);
-    }
-    const unavailable = failures.size > 0;
+  function hasVisibleFailure() {
+    for (const tile of failures.values()) if (visible(tile)) return true;
+    return false;
+  }
+
+  function syncNotice(allowRetry = true) {
+    const unavailable = hasVisibleFailure();
     if (notice !== unavailable) onUnavailable(notice = unavailable);
     if (!unavailable) {
       clearTimeout(retry);
       retry = 0;
-      delay = 2000;
+      if (!failures.size) delay = 2000;
+    } else if (allowRetry && !retry) {
+      retry = setTimeout(retryVisible, delay);
+      delay = Math.min(delay * 2, 30000);
     }
   }
 
-  function scheduleRetry() {
-    if (!retry) {
-      retry = setTimeout(() => {
-        retry = 0;
-        if (disposed) return;
-        syncNotice();
-        if (failures.size) layer.redraw();
-      }, delay);
-      delay = Math.min(delay * 2, 30000);
+  function retryVisible() {
+    retry = 0;
+    if (disposed) return;
+    if (hasVisibleFailure()) {
+      // Redraw replaces display tiles synchronously. Keep their failures until
+      // the replacement is known; this also keeps the notice steady.
+      redrawing = true;
+      try {
+        layer.redraw();
+      } finally {
+        redrawing = false;
+        for (const key of failures.keys()) {
+          if (!buffered.has(key)) failures.delete(key);
+        }
+      }
     }
+    syncNotice(false); // Let a new failure schedule the next retry.
   }
 
   // The public getZxy input sees bytes, not decode errors. Wrap only this
   // layer's pinned 5.1.0 source to observe decode rejection and release each
   // completed zoom controller, without shipping a fork or decoding twice.
-  const renderer = layer.views?.get?.('')?.tileCache?.source;
-  if (typeof renderer?.get !== 'function' || !Array.isArray(renderer.zoomaborts)) {
+  const view = layer.views?.get?.('');
+  const renderer = view?.tileCache?.source;
+  if (typeof view?.dataTileForDisplayTile !== 'function' ||
+      typeof renderer?.get !== 'function' || !Array.isArray(renderer.zoomaborts)) {
     throw new Error('Incompatible Protomaps tile source');
   }
+  const keyFor = ({ z, x, y }) => `${z}/${x}/${y}`;
+  function displayKey(coords) {
+    const { z, x, y } = view.dataTileForDisplayTile(coords).dataTile;
+    // Leaflet events carry unwrapped coordinates; rendering gets wrapped x.
+    const world = 2 ** z;
+    return keyFor({ z, x: ((x % world) + world) % world, y });
+  }
+
+  layer.on('tileloadstart', ({ coords }) => {
+    const key = displayKey(coords);
+    buffered.set(key, (buffered.get(key) ?? 0) + 1);
+  });
+  layer.on('tileunload', ({ coords }) => {
+    const key = displayKey(coords);
+    const remaining = (buffered.get(key) ?? 0) - 1;
+    if (remaining > 0) {
+      buffered.set(key, remaining);
+    } else {
+      buffered.delete(key);
+      if (!redrawing && failures.delete(key)) syncNotice();
+    }
+  });
+
   const get = renderer.get.bind(renderer);
   renderer.get = async (tile, size) => {
-    const { z, x, y } = tile;
-    const key = `${z}/${x}/${y}`;
+    const key = keyFor(tile);
     const pending = get(tile, size); // Appends the controller before awaiting.
     const abort = renderer.zoomaborts.at(-1);
     try {
@@ -162,12 +200,10 @@ window.createViewerBasemap = function (map, url, onUnavailable) {
       if (!disposed && failures.delete(key)) syncNotice();
       return decoded;
     } catch {
-      // Source requests may be shared by more than one display tile. Check
-      // whether this key still serves the viewport, not when it was started.
-      if (!disposed && !abort.controller.signal.aborted && visible(tile)) {
+      // Keep failures only while at least one display tile still uses them.
+      if (!disposed && !abort.controller.signal.aborted && buffered.has(key)) {
         failures.set(key, tile);
         syncNotice();
-        scheduleRetry();
       }
       throw unavailableTile();
     } finally {
@@ -175,13 +211,15 @@ window.createViewerBasemap = function (map, url, onUnavailable) {
       if (index !== -1) renderer.zoomaborts.splice(index, 1);
     }
   };
-  map.on('moveend', syncNotice);
+  const onMoveEnd = () => syncNotice();
+  map.on('moveend', onMoveEnd);
   layer.on('remove', () => {
     disposed = true;
-    map.off('moveend', syncNotice);
+    map.off('moveend', onMoveEnd);
     clearTimeout(retry);
     for (const controller of requests) controller.abort();
     requests.clear();
+    buffered.clear();
     failures.clear();
   });
   return layer;
