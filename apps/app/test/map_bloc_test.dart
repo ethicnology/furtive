@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:activities/activities.dart';
 import 'package:location/location.dart';
 import 'package:basemap/basemap.dart';
+import 'package:geo/geo.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/map/bloc/map_event.dart';
 import 'package:furtive/features/map/bloc/map_state.dart';
@@ -22,7 +23,7 @@ import 'support/fakes.dart';
 /// recording_bloc_test.dart and the stream lifecycle in
 /// position_stream_controller_test.dart.
 ///
-/// The real GetMapStyleUrlUseCase is used rather than a stub: with no
+/// Most tests use the real GetMapStyleUrlUseCase: with no
 /// PROTOMAPS_KEY compiled in (the case under `flutter test`) it takes the
 /// genuine tileless path and returns a null style, which is exactly what the
 /// keyless FOSS build does at runtime.
@@ -65,11 +66,17 @@ void main() {
     await db.close();
   });
 
-  MapBloc buildBloc({GetMapStyleUrlUseCase? style}) => MapBloc(
+  MapBloc buildBloc({
+    GetMapStyleUrlUseCase? style,
+    LocationRepository? locationOverride,
+  }) => MapBloc(
     recording: recording,
     getMapStyleUrl: style ?? GetMapStyleUrlUseCase(preferences: preferences),
-    location: location,
-    positionStream: PositionStreamController(location: location, clock: clock),
+    location: locationOverride ?? location,
+    positionStream: PositionStreamController(
+      location: locationOverride ?? location,
+      clock: clock,
+    ),
     // The same isolated store the style use case above reads: MapBloc reads
     // the recording preferences on InitMap, and the default constructor would
     // reach for the real settings database.
@@ -150,6 +157,44 @@ void main() {
       greaterThan(afterInit),
       reason: 'a new theme is a new style',
     );
+  });
+
+  test('tile opt-out clears the style without waiting for a GPS fix', () async {
+    final gps = _BlockingLocation(currentLocation: fixAt(start));
+    final bloc = buildBloc(
+      style: _PreferenceStyle(preferences),
+      locationOverride: gps,
+    );
+    addTearDown(() async {
+      gps.pendingFix?.complete(fixAt(start));
+      await bloc.close();
+      await gps.dispose();
+    });
+
+    final initialized = bloc.stream.firstWhere(
+      (state) => state.styleUrl != null && state.loadingStatus == null,
+    );
+    bloc.add(const InitMap());
+    await initialized.timeout(const Duration(seconds: 2));
+    gps.pendingFix = Completer<PositionEntity>();
+
+    final updates = <MapState>[];
+    final sub = bloc.stream.listen(updates.add);
+    addTearDown(sub.cancel);
+    final disabled = bloc.stream.firstWhere(
+      (state) => state.styleUrl == null && state.mapControlsOnLeft,
+    );
+    await preferences.store(
+      (await preferences.fetch()).copyWith(
+        mapTilesEnabled: false,
+        mapControlsOnLeft: true,
+      ),
+    );
+
+    final state = await disabled.timeout(const Duration(seconds: 2));
+    expect(state.styleUrl, isNull);
+    expect(updates.map((state) => state.loadingStatus), everyElement(isNull));
+    expect(gps.currentLocationCalls, 1, reason: 'only InitMap asks for a fix');
   });
 
   blocTest<MapBloc, MapState>(
@@ -523,5 +568,29 @@ class _CountingStyle extends GetMapStyleUrlUseCase {
   Future<String?> call() {
     calls++;
     return super.call();
+  }
+}
+
+class _PreferenceStyle extends GetMapStyleUrlUseCase {
+  _PreferenceStyle(this.preferences) : super(preferences: preferences);
+
+  final PreferencesRepository preferences;
+
+  @override
+  Future<String?> call() async => (await preferences.fetch()).mapTilesEnabled
+      ? 'https://example.com/style.json'
+      : null;
+}
+
+class _BlockingLocation extends FakeLocationRepository {
+  _BlockingLocation({required super.currentLocation});
+
+  Completer<PositionEntity>? pendingFix;
+  int currentLocationCalls = 0;
+
+  @override
+  Future<PositionEntity> getCurrentLocation() {
+    currentLocationCalls++;
+    return pendingFix?.future ?? super.getCurrentLocation();
   }
 }

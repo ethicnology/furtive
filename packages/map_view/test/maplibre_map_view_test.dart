@@ -3,7 +3,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:map_view/map_view.dart';
 import 'package:geo/geo.dart';
 import 'package:maplibre/maplibre.dart' as ml;
+// Register a fake backend without adding a production test hook.
+// ignore: depend_on_referenced_packages
+import 'package:maplibre_platform_interface/maplibre_platform_interface.dart'
+    show MapLibrePlatform;
 import 'package:ui_kit/ui_kit.dart';
+
+const _blankStyle = '{"version":8,"sources":{},"layers":[]}';
+const _remoteStyle = 'https://example.com/style.json';
 
 void main() {
   final position = PositionEntity(
@@ -16,34 +23,50 @@ void main() {
     headingAccuracy: 5,
   );
   late MapLibreMapView view;
-  setUp(() => view = MapLibreMapView());
+  late _FakeMapLibrePlatform platform;
+  setUp(() {
+    view = MapLibreMapView();
+    final previousPlatform = MapLibrePlatform.instance;
+    platform = _FakeMapLibrePlatform();
+    MapLibrePlatform.instance = platform;
+    addTearDown(() => MapLibrePlatform.instance = previousPlatform);
+  });
   tearDown(() => view.dispose());
 
-  ml.MapLibreMap build({
+  Future<ml.MapLibreMap> build(
+    WidgetTester tester, {
     MapTrack? track,
     bool showUserLocation = false,
     PositionEntity? user,
     String? style,
     bool left = false,
     VoidCallback? gesture,
-  }) =>
-      view.build(
-            styleUrl: style,
-            track: track,
-            initialCentre: position,
-            initialZoom: 12,
-            maxZoom: 18,
-            showUserLocation: showUserLocation,
-            userPosition: user,
-            deviceHeading: 180,
-            controlsOnLeft: left,
-            onUserGesture: gesture ?? () {},
-          )
-          as ml.MapLibreMap;
+  }) async {
+    await tester.pumpWidget(
+      Directionality(
+        textDirection: TextDirection.ltr,
+        child: view.build(
+          styleUrl: style,
+          track: track,
+          initialCentre: position,
+          initialZoom: 12,
+          maxZoom: 18,
+          showUserLocation: showUserLocation,
+          userPosition: user,
+          deviceHeading: 180,
+          controlsOnLeft: left,
+          onUserGesture: gesture ?? () {},
+        ),
+      ),
+    );
+    return tester.widget<ml.MapLibreMap>(find.byType(ml.MapLibreMap));
+  }
 
-  test('tileless historical maps never display the current position', () {
-    final map = build(user: position);
-    expect(map.options.initStyle, '');
+  testWidgets('tileless historical maps never display the current position', (
+    tester,
+  ) async {
+    final map = await build(tester, user: position);
+    expect(map.options.initStyle, _blankStyle);
     expect(map.options.initZoom, 12);
     expect(map.options.maxZoom, 18);
     expect(map.options.initCenter!.lat, 45);
@@ -58,35 +81,77 @@ void main() {
     );
   });
 
-  test('accepted location supplies both the accuracy disc and travel puck', () {
-    final map = build(showUserLocation: true, user: position);
-    expect(map.layers.single, isA<ml.PolygonLayer>());
-    final marker = (map.children.single as ml.WidgetLayer).markers.single;
-    expect(marker.point.lat, 45);
-    expect(marker.point.lon, -72);
-    expect(marker.rotate, isTrue);
-    final puck = marker.child as UserLocationPuck;
-    expect(puck.headingDegrees, 90);
-    expect(puck.deviceHeading, 180);
-    for (final accuracy in <double?>[null, -1, double.nan]) {
-      final uncertain = build(
-        showUserLocation: true,
-        user: PositionEntity(
-          latitude: 45,
-          longitude: -72,
-          elevation: 0,
-          accuracy: accuracy,
-        ),
-      );
-      expect(uncertain.layers, isEmpty);
-      expect(uncertain.children, hasLength(1));
-    }
+  testWidgets('updates the style in place on an already created map', (
+    tester,
+  ) async {
+    await build(tester, style: _remoteStyle);
+    final map = platform.maps.single;
+    map.finishCreation();
+    expect(map.initialStyle, _remoteStyle);
+
+    await build(tester);
+    expect(map.styleChanges, [_blankStyle]);
+
+    await build(tester, style: _remoteStyle);
+    expect(map.styleChanges, [_blankStyle, _remoteStyle]);
+
+    await build(tester, style: _remoteStyle, left: true);
+    expect(map.styleChanges, [_blankStyle, _remoteStyle]);
+    expect(platform.maps, [map]);
   });
 
-  test('attribution stays opposite the recording controls', () {
+  testWidgets('applies the latest style when map creation is delayed', (
+    tester,
+  ) async {
+    await build(tester, style: _remoteStyle);
+    final map = platform.maps.single;
+
+    await build(tester);
+    expect(map.styleChanges, isEmpty);
+    map.finishCreation();
+    expect(map.initialStyle, _remoteStyle);
+    expect(map.styleChanges, [_blankStyle]);
+
+    await build(tester, style: _remoteStyle);
+    expect(map.styleChanges, [_blankStyle, _remoteStyle]);
+    expect(platform.maps, [map]);
+  });
+
+  testWidgets(
+    'accepted location supplies both the accuracy disc and travel puck',
+    (tester) async {
+      final map = await build(tester, showUserLocation: true, user: position);
+      expect(map.layers.single, isA<ml.PolygonLayer>());
+      final marker = (map.children.single as ml.WidgetLayer).markers.single;
+      expect(marker.point.lat, 45);
+      expect(marker.point.lon, -72);
+      expect(marker.rotate, isTrue);
+      final puck = marker.child as UserLocationPuck;
+      expect(puck.headingDegrees, 90);
+      expect(puck.deviceHeading, 180);
+      for (final accuracy in <double?>[null, -1, double.nan]) {
+        final uncertain = await build(
+          tester,
+          showUserLocation: true,
+          user: PositionEntity(
+            latitude: 45,
+            longitude: -72,
+            elevation: 0,
+            accuracy: accuracy,
+          ),
+        );
+        expect(uncertain.layers, isEmpty);
+        expect(uncertain.children, hasLength(1));
+      }
+    },
+  );
+
+  testWidgets('attribution stays opposite the recording controls', (
+    tester,
+  ) async {
     for (final left in [false, true]) {
-      final map = build(style: 'https://example.com/style.json', left: left);
-      expect(map.options.initStyle, 'https://example.com/style.json');
+      final map = await build(tester, style: _remoteStyle, left: left);
+      expect(map.options.initStyle, _remoteStyle);
       expect(
         (map.children.single as ml.SourceAttribution).alignment,
         left ? Alignment.bottomRight : Alignment.bottomLeft,
@@ -94,16 +159,18 @@ void main() {
     }
   });
 
-  test('only user camera movement cancels following', () {
+  testWidgets('only user camera movement cancels following', (tester) async {
     var gestures = 0;
-    final map = build(gesture: () => gestures++);
+    final map = await build(tester, gesture: () => gestures++);
     for (final reason in ml.CameraChangeReason.values) {
       map.onEvent!(ml.MapEventStartMoveCamera(reason: reason));
     }
     expect(gestures, 1);
   });
 
-  test('each recorded style gets its own line, drawn its own way', () {
+  testWidgets('each recorded style gets its own line, drawn its own way', (
+    tester,
+  ) async {
     // Three segments in, three polylines out: solid for what was recorded as
     // movement, the secondary colour for a deliberate pause, dashed for an
     // outage — a solid line across one would assert a path nobody travelled.
@@ -132,7 +199,8 @@ void main() {
       ],
     );
 
-    final lines = build(track: track).layers.cast<ml.PolylineLayer>().toList();
+    final map = await build(tester, track: track);
+    final lines = map.layers.cast<ml.PolylineLayer>().toList();
 
     expect(lines, hasLength(3));
     expect(lines[0].color, AppColors.primary.background);
@@ -142,12 +210,13 @@ void main() {
     expect(lines[2].dashArray, [2, 3]);
     expect(lines.every((line) => line.width == 4), isTrue);
 
-    final markers =
-        (build(track: track).children.single as ml.WidgetLayer).markers;
+    final markers = (map.children.single as ml.WidgetLayer).markers;
     expect((markers.single.child as KmMilestoneChip).label, '1');
   });
 
-  test('a track with no milestones draws no marker layer', () {
+  testWidgets('a track with no milestones draws no marker layer', (
+    tester,
+  ) async {
     // Zero is a setting a user picks: the route and nothing else.
     final track = MapTrack(
       segments: [
@@ -161,10 +230,10 @@ void main() {
       ],
     );
 
-    expect(build(track: track).children, isEmpty);
+    expect((await build(tester, track: track)).children, isEmpty);
   });
 
-  test('a one-position segment has no line to draw', () {
+  testWidgets('a one-position segment has no line to draw', (tester) async {
     // Common rather than exotic: every segment is one position long for the
     // first fix after a resume.
     final track = MapTrack(
@@ -178,6 +247,39 @@ void main() {
       ],
     );
 
-    expect(build(track: track).layers, isEmpty);
+    expect((await build(tester, track: track)).layers, isEmpty);
   });
+}
+
+class _FakeMapLibrePlatform extends MapLibrePlatform {
+  final maps = <_FakeMapLibreState>[];
+
+  @override
+  ml.MapLibreMapState createWidgetState() {
+    final state = _FakeMapLibreState();
+    maps.add(state);
+    return state;
+  }
+}
+
+class _FakeMapLibreState extends ml.MapLibreMapState {
+  late final String initialStyle;
+  final styleChanges = <String>[];
+
+  @override
+  void initState() {
+    super.initState();
+    initialStyle = options.initStyle;
+  }
+
+  void finishCreation() => widget.onMapCreated?.call(this);
+
+  @override
+  void setStyle(String style) => styleChanges.add(style);
+
+  @override
+  Widget buildPlatformWidget(BuildContext context) => const SizedBox.shrink();
+
+  @override
+  Never noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
