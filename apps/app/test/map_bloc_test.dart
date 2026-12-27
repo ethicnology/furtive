@@ -193,6 +193,98 @@ void main() {
     expect(gps.currentLocationCalls, 1, reason: 'only InitMap asks for a fix');
   });
 
+  for (final (initiallyEnabled, staleFailure) in [
+    (true, false),
+    (false, false),
+    (true, true),
+  ]) {
+    test('a pending InitMap ${staleFailure ? 'error' : 'result'} cannot undo '
+        'turning tiles ${initiallyEnabled ? 'off' : 'on'}', () async {
+      const url = 'https://example.com/style.json';
+      await preferences.store(
+        (await preferences.fetch()).copyWith(mapTilesEnabled: initiallyEnabled),
+      );
+      final stale = Completer<String?>();
+      final styleStarted = Completer<void>();
+      final style = _DeferredStyle(preferences, () {
+        styleStarted.complete();
+        return stale.future;
+      });
+      final bloc = buildBloc(style: style);
+      addTearDown(bloc.close);
+
+      bloc.add(const InitMap());
+      await styleStarted.future.timeout(const Duration(seconds: 2));
+      final newStyle = initiallyEnabled ? null : url;
+      final refreshed = bloc.stream.firstWhere(
+        (state) => state.styleUrl == newStyle && state.mapControlsOnLeft,
+      );
+      await preferences.store(
+        (await preferences.fetch()).copyWith(
+          mapTilesEnabled: !initiallyEnabled,
+          mapControlsOnLeft: true,
+        ),
+      );
+      await refreshed.timeout(const Duration(seconds: 2));
+      if (staleFailure) {
+        stale.completeError(StateError('obsolete style failure'));
+      } else {
+        stale.complete(initiallyEnabled ? url : null);
+      }
+      await Future<void>.delayed(Duration.zero);
+
+      expect(bloc.state.loadingStatus, isNull);
+      expect(bloc.state.styleUrl, newStyle);
+      expect(bloc.state.error, isNull);
+    });
+  }
+
+  test('a pending GPS fix cannot restore pre-opt-out map state', () async {
+    final gps = _BlockingLocation(currentLocation: fixAt(start));
+    final bloc = buildBloc(
+      style: _PreferenceStyle(preferences),
+      locationOverride: gps,
+    );
+    addTearDown(() async {
+      await bloc.close();
+      await gps.dispose();
+    });
+    final initialized = bloc.stream.firstWhere(
+      (state) => state.styleUrl != null && state.loadingStatus == null,
+    );
+    bloc.add(const InitMap());
+    await initialized.timeout(const Duration(seconds: 2));
+
+    final pending = gps.pendingFix = Completer<PositionEntity>();
+    bloc.add(const InitMap());
+    await gps.fixRequested.future.timeout(const Duration(seconds: 2));
+    final disabled = bloc.stream.firstWhere(
+      (state) => state.styleUrl == null && state.mapControlsOnLeft,
+    );
+    await preferences.store(
+      (await preferences.fetch()).copyWith(
+        mapTilesEnabled: false,
+        mapControlsOnLeft: true,
+      ),
+    );
+    await disabled.timeout(const Duration(seconds: 2));
+
+    final updates = <MapState>[];
+    final sub = bloc.stream.listen(updates.add);
+    addTearDown(sub.cancel);
+    final newFix = fixAt(start.add(const Duration(seconds: 1)));
+    final settled = bloc.stream.firstWhere(
+      (state) => state.userLocation == newFix && state.loadingStatus == null,
+    );
+    pending.complete(newFix);
+    await settled.timeout(const Duration(seconds: 2));
+    expect(updates.map((state) => state.styleUrl), everyElement(isNull));
+    expect(
+      updates.map((state) => state.mapControlsOnLeft),
+      everyElement(isTrue),
+    );
+  });
+
   blocTest<MapBloc, MapState>(
     'InitMap opens the stream, fetches a fix and settles with no loading status',
     build: buildBloc,
@@ -585,15 +677,33 @@ class _PreferenceStyle extends GetMapStyleUrlUseCase {
       : null;
 }
 
+class _DeferredStyle extends _PreferenceStyle {
+  _DeferredStyle(super.preferences, this.firstCall);
+
+  final Future<String?> Function() firstCall;
+  bool _called = false;
+
+  @override
+  Future<String?> call() {
+    if (_called) return super.call();
+    _called = true;
+    return firstCall();
+  }
+}
+
 class _BlockingLocation extends FakeLocationRepository {
   _BlockingLocation({required super.currentLocation});
 
   Completer<PositionEntity>? pendingFix;
+  final fixRequested = Completer<void>();
   int currentLocationCalls = 0;
 
   @override
   Future<PositionEntity> getCurrentLocation() {
     currentLocationCalls++;
+    if (pendingFix != null && !fixRequested.isCompleted) {
+      fixRequested.complete();
+    }
     return pendingFix?.future ?? super.getCurrentLocation();
   }
 }
