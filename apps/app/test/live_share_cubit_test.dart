@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:location/testing.dart';
@@ -20,6 +22,7 @@ void main() {
   late FakeLocationRepository location;
   late RecordingSession recording;
   late _FakeRelay relay;
+  late int relayConnections;
   final startedAt = DateTime.utc(2026, 7, 31, 10);
 
   setUp(() {
@@ -39,6 +42,7 @@ void main() {
       clock: clock,
     );
     relay = _FakeRelay();
+    relayConnections = 0;
   });
 
   tearDown(() async {
@@ -48,24 +52,37 @@ void main() {
   });
 
   Future<void> startRecording() async {
-    unawaited(recording.start());
-    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await recording.start();
     expect(recording.state.isRecording, isTrue);
   }
 
-  LiveShareCubit buildCubit({String viewerBase = 'http://localhost:8080'}) =>
-      LiveShareCubit(
-        recording: recording,
-        relayConnector: (_) async => relay,
-        clock: clock,
-        random: Random(7),
-        viewerBase: viewerBase,
-        relayUrls: const ['wss://relay.example'],
-      );
+  LiveShareCubit buildCubit({
+    String viewerBase = 'http://localhost:8080',
+    Duration publishFlushTimeout = const Duration(seconds: 5),
+    LiveShareUpdateEncryptor encryptUpdate = encryptShareUpdate,
+  }) => LiveShareCubit(
+    recording: recording,
+    relayConnector: (_) async {
+      relayConnections++;
+      return relay;
+    },
+    clock: clock,
+    random: Random(7),
+    publishFlushTimeout: publishFlushTimeout,
+    encryptUpdate: encryptUpdate,
+    viewerBase: viewerBase,
+    relayUrls: const ['wss://relay.example'],
+  );
 
-  Future<List<ShareUpdate>> decryptLiveUpdates(String link) async {
+  Future<List<ShareUpdate>> decryptLiveUpdates(
+    String link, {
+    String? password,
+  }) async {
     final descriptor = ShareLink.parse(link);
-    final keys = deriveShareKeys(shareSecret: descriptor.shareSecret);
+    final keys = deriveShareKeys(
+      shareSecret: descriptor.shareSecret,
+      password: password,
+    );
     final updates = <ShareUpdate>[];
     for (final event in relay.sent.map(Event.deserialize)) {
       if (event.kind != shareLiveKind) continue;
@@ -93,7 +110,7 @@ void main() {
     await startRecording();
     final cubit = buildCubit();
     addTearDown(cubit.close);
-    final link = await cubit.start();
+    final link = (await cubit.start())!;
     await Future<void>.delayed(const Duration(milliseconds: 20));
 
     for (final seconds in [1, 5, 11, 31]) {
@@ -134,55 +151,213 @@ void main() {
     final cubit = buildCubit();
     addTearDown(cubit.close);
 
-    final link = await cubit.start(password: 'separate passphrase');
+    final link = (await cubit.start(password: 'separate passphrase'))!;
 
     expect(ShareLink.parse(link).passwordProtected, isTrue);
     expect(cubit.state.isActive, isTrue);
   });
 
-  test('a recording ending during derivation leaves the share armed', () async {
+  test('a recording ending during derivation cancels its share', () async {
     await startRecording();
+    final cubit = buildCubit();
+    addTearDown(cubit.close);
+
+    final firstActivityId = recording.state.activity!.id;
+    final starting = cubit.start(password: 'separate passphrase');
+    expect(cubit.state.isStarting, isTrue);
+    await recording.stop();
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.status, LiveShareStatus.idle);
+
+    clock.advance(const Duration(minutes: 1));
+    await startRecording();
+    expect(recording.state.activity!.id, isNot(firstActivityId));
+    expect(await starting, isNull);
+    expect(cubit.state.status, LiveShareStatus.idle);
+    expect(cubit.state.error, isNull);
+    expect(relayConnections, 0);
+    expect(relay.sent, isEmpty);
+  });
+
+  test(
+    'a recording starting and ending during derivation cancels it',
+    () async {
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+
+      expect(recording.state.activity, isNull);
+      final starting = cubit.start(password: 'separate passphrase');
+      await startRecording();
+      expect(cubit.state.isStarting, isTrue);
+      await recording.stop();
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.status, LiveShareStatus.idle);
+      expect(await starting, isNull);
+      expect(cubit.state.error, isNull);
+      expect(relayConnections, 0);
+    },
+  );
+
+  test('stopping during derivation opens no relay', () async {
     final cubit = buildCubit();
     addTearDown(cubit.close);
 
     final starting = cubit.start(password: 'separate passphrase');
-    unawaited(recording.stop());
-    final link = await starting;
-
-    // Deriving takes seconds, so the recording can end underneath it. Now that
-    // a share may exist without one, that is no longer a failure: it waits.
-    expect(ShareLink.parse(link).passwordProtected, isTrue);
-    expect(cubit.state.isActive, isTrue);
-    expect(relay.sent, isEmpty);
+    expect(cubit.state.isStarting, isTrue);
+    await cubit.stop();
+    expect(cubit.state.status, LiveShareStatus.idle);
+    expect(await starting, isNull);
+    expect(cubit.state.status, LiveShareStatus.idle);
+    expect(cubit.state.error, isNull);
+    expect(relayConnections, 0);
   });
 
-  test('a share can be armed before any activity exists', () async {
+  test('closing during derivation opens no relay or emits an error', () async {
     final cubit = buildCubit();
-    addTearDown(cubit.close);
+    final starting = cubit.start(password: 'separate passphrase');
+    expect(cubit.state.isStarting, isTrue);
+    await cubit.close();
 
-    final link = await cubit.start();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    expect(await starting, isNull);
+    expect(cubit.state.error, isNull);
+    expect(relayConnections, 0);
+  });
 
-    expect(cubit.state.isActive, isTrue);
-    expect(relay.sent, isEmpty, reason: 'nothing to publish while armed');
+  test(
+    'a password share armed before recording follows its first activity',
+    () async {
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      const password = 'separate passphrase';
 
-    await startRecording();
-    unawaited(
-      recording.score(fixAt(startedAt.add(const Duration(seconds: 1)))),
+      final link = (await cubit.start(password: password))!;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+
+      expect(cubit.state.isActive, isTrue);
+      expect(relay.sent, isEmpty, reason: 'nothing to publish while armed');
+
+      await startRecording();
+      unawaited(
+        recording.score(fixAt(startedAt.add(const Duration(seconds: 1)))),
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+
+      final idle = cubit.stream.firstWhere(
+        (state) => state.status == LiveShareStatus.idle,
+      );
+      await recording.stop();
+      await idle;
+
+      final updates = await decryptLiveUpdates(link, password: password);
+      expect(updates, hasLength(2));
+      expect(
+        updates.map((update) => update.startedAt),
+        everyElement(startedAt),
+      );
+      expect(updates.map((update) => update.finished), [false, true]);
+      expect(relay.closed, isTrue);
+    },
+  );
+
+  test('stop ignores new GPS fixes during the final flush', () async {
+    final flushing = Completer<void>();
+    final releaseFlush = Completer<void>();
+    final cubit = buildCubit(
+      encryptUpdate:
+          ({
+            required update,
+            required publisherSecretKey,
+            required recipientPublicKey,
+          }) async {
+            if (update.finished) {
+              flushing.complete();
+              await releaseFlush.future;
+            }
+            return encryptShareUpdate(
+              update: update,
+              publisherSecretKey: publisherSecretKey,
+              recipientPublicKey: recipientPublicKey,
+            );
+          },
     );
-    await Future<void>.delayed(const Duration(milliseconds: 60));
+    addTearDown(cubit.close);
+    await startRecording();
+    final link = (await cubit.start())!;
+    final firstFix = startedAt.add(const Duration(seconds: 1));
+    await recording.score(fixAt(firstFix));
+    await Future<void>.delayed(Duration.zero);
 
-    final updates = await decryptLiveUpdates(link);
-    expect(updates, hasLength(1));
-    expect(updates.single.startedAt, startedAt);
-    expect(updates.single.finished, isFalse);
+    final stopping = cubit.stop();
+    await flushing.future;
+    final newFix = startedAt.add(const Duration(seconds: 12));
+    await recording.score(fixAt(newFix));
+    await Future<void>.delayed(Duration.zero);
+    releaseFlush.complete();
+    await stopping;
+    expect(recording.state.activity!.points.last.time, newFix);
+
+    final descriptor = ShareLink.parse(link);
+    final keys = deriveShareKeys(shareSecret: descriptor.shareSecret);
+    final snapshotEvent = relay.sent
+        .map(Event.deserialize)
+        .lastWhere((event) => event.kind == shareLastKnownKind);
+    final snapshot = await decryptShareSnapshot(
+      payload: snapshotEvent.content,
+      recipientSecretKey: keys.recipientSecretKey,
+      publisherPublicKey: descriptor.publisherPublicKey,
+    );
+    expect(snapshot.updates.map((update) => update.position.time), [
+      firstFix,
+      firstFix,
+    ]);
+    expect(snapshot.updates.map((update) => update.finished), [false, true]);
+    expect(relay.closed, isTrue);
+  });
+
+  test('stop tears down even if the publish queue is stalled', () async {
+    final publishing = Completer<void>();
+    final releasePublish = Completer<void>();
+    final cubit = buildCubit(
+      publishFlushTimeout: const Duration(milliseconds: 10),
+      encryptUpdate:
+          ({
+            required update,
+            required publisherSecretKey,
+            required recipientPublicKey,
+          }) async {
+            if (!publishing.isCompleted) publishing.complete();
+            await releasePublish.future;
+            return encryptShareUpdate(
+              update: update,
+              publisherSecretKey: publisherSecretKey,
+              recipientPublicKey: recipientPublicKey,
+            );
+          },
+    );
+    addTearDown(cubit.close);
+    await startRecording();
+    await cubit.start();
+    await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+    await publishing.future;
+
+    final stopping = cubit.stop();
+    try {
+      await stopping.timeout(const Duration(seconds: 1));
+      expect(cubit.state.status, LiveShareStatus.idle);
+      expect(cubit.state.error, isNull);
+      expect(relay.closed, isTrue);
+    } finally {
+      releasePublish.complete();
+      await stopping;
+    }
+    expect(relay.sent, isEmpty);
   });
 
   test('stopping announces the end, once, and in the snapshot too', () async {
     await startRecording();
     final cubit = buildCubit();
     addTearDown(cubit.close);
-    final link = await cubit.start();
+    final link = (await cubit.start())!;
     await Future<void>.delayed(const Duration(milliseconds: 20));
     unawaited(
       recording.score(fixAt(startedAt.add(const Duration(seconds: 1)))),
@@ -221,7 +396,7 @@ void main() {
     await startRecording();
     final cubit = buildCubit();
     addTearDown(cubit.close);
-    final link = await cubit.start();
+    final link = (await cubit.start())!;
     await Future<void>.delayed(const Duration(milliseconds: 20));
     unawaited(
       recording.score(fixAt(startedAt.add(const Duration(seconds: 1)))),
@@ -302,6 +477,57 @@ void main() {
     expect(cubit.state.error, contains('unsupported NIP-42 auth'));
   });
 
+  test('bounds and sanitizes untrusted relay rejection text', () async {
+    final cubit = buildCubit();
+    addTearDown(cubit.close);
+    await cubit.start();
+    final controls = String.fromCharCodes([
+      for (var i = 0; i <= 0x1f; i++) i,
+      for (var i = 0x7f; i <= 0x9f; i++) i,
+      for (var i = 0x202a; i <= 0x202e; i++) i,
+      for (var i = 0x2066; i <= 0x2069; i++) i,
+      0x200e,
+      0x200f,
+      0x61c,
+    ]);
+    final cleanReason = 'invalid: ${'🚲' * 111}';
+    final error = cubit.stream.firstWhere((state) => state.error != null);
+    relay.addIncoming(
+      jsonEncode([
+        'OK',
+        'unused-event-id',
+        false,
+        '$controls${cleanReason}tail',
+      ]),
+    );
+
+    expect((await error).error, 'Relay rejected an update: $cleanReason');
+  });
+
+  test('WebSocket connect times out and closes a stalled upgrade', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final accepted = server.first;
+    final connecting = expectLater(
+      HttpOverrides.runWithHttpOverrides(
+        () => WebSocketLiveShareRelay.connect(
+          'ws://${server.address.address}:${server.port}',
+          connectTimeout: const Duration(milliseconds: 250),
+        ),
+        _RealHttpOverrides(),
+      ),
+      throwsA(isA<TimeoutException>()),
+    );
+    final socket = await accepted.timeout(const Duration(seconds: 2));
+    addTearDown(socket.destroy);
+    final disconnected = socket.drain<void>().timeout(
+      const Duration(seconds: 2),
+    );
+
+    await connecting;
+    await disconnected;
+  });
+
   test('one failed relay does not block healthy relay delivery', () async {
     await startRecording();
     final failed = _FakeRelay(throwOnSend: true);
@@ -341,6 +567,10 @@ void main() {
     expect(relay.closed, isTrue);
   });
 }
+
+// This test connects only to its own loopback server, not Flutter's mock HTTP
+// client (which fails HTTP upgrades without ever opening a socket).
+class _RealHttpOverrides extends HttpOverrides {}
 
 class _FakeRelay implements LiveShareRelay {
   _FakeRelay({this.throwOnSend = false});
