@@ -1,3 +1,7 @@
+// Ten real z15 London tiles were 21–170 kB decoded. Allow dense tiles ample
+// headroom, but do not hand an unbounded payload to the renderer.
+const maxTileBytes = 8 * 1024 * 1024;
+
 /* Keep the pinned renderer's MVT decoder. Check the protobuf envelope first:
  * its decoder can silently ignore an invalid tile or a truncated empty layer. */
 function checkTile(data) {
@@ -24,6 +28,7 @@ function checkTile(data) {
     let version = false;
     while (offset < end) {
       const tag = read(end);
+      if (tag < 8) throw new Error('Invalid MVT field number');
       if (tag === 10) {
         const nameEnd = lengthEnd(end);
         name = nameEnd > offset;
@@ -31,6 +36,8 @@ function checkTile(data) {
       } else if (tag === 120) {
         const value = read(end);
         version = value === 1 || value === 2;
+      } else if (tag === 40) {
+        if (read(end) === 0) throw new Error('Invalid MVT extent');
       } else if ((tag & 7) === 2) {
         offset = lengthEnd(end);
       } else if ((tag & 7) === 0) {
@@ -72,12 +79,18 @@ window.createViewerBasemap = function (map, url, onUnavailable) {
           referrerPolicy: 'no-referrer',
         });
         if (!response.ok) throw new Error(`Tile HTTP ${response.status}`);
-        const type = response.headers.get('Content-Type')?.toLowerCase() ?? '';
-        if (response.status !== 204 && (type.startsWith('image/') || type.includes('html'))) {
-          throw new Error('Unexpected tile content type');
+        if (Number(response.headers.get('Content-Length')) > maxTileBytes) {
+          abort();
+          throw new Error('MVT tile is too large');
         }
         const data = await response.arrayBuffer();
-        checkTile(data); // Zero bytes, including HTTP 204, are a valid empty tile.
+        if (data.byteLength > maxTileBytes) throw new Error('MVT tile is too large');
+        if (data.byteLength === 0) return { data }; // Includes HTTP 204.
+        const type = response.headers.get('Content-Type')?.toLowerCase() ?? '';
+        if (type.startsWith('image/') || type.includes('html')) {
+          throw new Error('Unexpected tile content type');
+        }
+        checkTile(data);
         return { data };
       } finally {
         clearTimeout(timeout);
