@@ -5,6 +5,32 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-26
+
+### Added
+- **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Every default build can be reproduced without a `PROTOMAPS_KEY`.
+
+### Changed
+- **Older keyless builds were tileless; this one isn't by default.** With `mapTilesEnabled` on by default, the app requests the areas of the map you view from `maps.bullbitcoin.com`. Switch off “Map tiles” in Settings → Preferences to make zero tile requests.
+- **Download offline areas again** if they were saved under 1.4's Protomaps style URL. Those downloads are tied to the old style, not the new basemap.
+- Distributors can still set `PROTOMAPS_URL` to a custom style URL, with `PROTOMAPS_KEY` if needed, or set `PROTOMAPS_URL=none` for a tileless build.
+
+### Fixed
+- **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
+- **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
+- **The browser viewer can start without a map.** Switch the viewer to “Map off” before the first fix and it still draws the encrypted track as soon as its data arrives.
+
+### Security
+- **Android only shows Furtive over the lock screen during a recording.** The `showOnLockScreen` preference still applies when the recording is paused, but past routes, exports and settings stay behind the lock screen when idle.
+- **Live Share and its viewer bound untrusted input and retry delays.** Raw URL fragments and relay rejection messages have size limits; WebSocket connection timeouts and relay reconnect backoffs are bounded.
+- **iOS backups exclude whole directories.** The app marks `Documents` and `Library/Application Support` as excluded at their roots rather than excluding individual files. This covers SQLite databases and their journals and sidecars, logs and offline map areas. Failures to apply the exclusion are logged.
+- **Deleting an activity clears freed SQLite data.** The activity database enables `PRAGMA secure_delete = ON` on each connection to zero freed B-tree pages instead of leaving the old data in them.
+- **GPX imports have explicit bounds.** The reader enforces a 10 MiB limit as it streams the file, a 200,000-point limit, and bounds on XML depth and metadata lengths.
+
+### Internal
+- **Toolchain and dependencies:** Flutter 3.50.4 (Dart 3.14.4), Gradle 9.5.0, Android Gradle Plugin 9.3.1, Kotlin 2.4.20 and MapLibre Native Android 13.5.5. Updated Drift to 2.36 with SQLite 3.55, Geolocator to 14.2, XML to 7.4, HTTP to 1.7 and Analyzer to 14.8. Kept `maplibre` at 0.3.5 with Android pin `9a0a57`, and `permission_handler` at 12.0.3.
+- Android command-line tools are verified against SHA-256 before use. Container and devcontainer build contexts are hardened, and the Pages viewer build and deploy run as separate jobs so only the deploy job has publishing permissions.
+
 ## [1.4.0] - 2026-10-21
 
 ### Added

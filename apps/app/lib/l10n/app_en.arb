@@ -254,6 +254,26 @@
   "changelogV140Markers": "Distance markers along a route can be set to the spacing you want, or turned off (Settings).",
   "changelogV140Stop": "Stopping a recording draws its hold progress above your thumb instead of under it, so you can see how much longer to hold.",
   "changelogV140SmallScreens": "Fixed: the setup steps and the settings screens stay usable on short and compact screens.",
+  "changelogV150Maps": "Light and Dark maps now load from maps.bullbitcoin.com without an API key. Download any offline areas saved with Protomaps again.",
+  "@changelogV150Maps": {
+    "description": "What’s new in 1.5.0: the keyless basemap and the need to download old offline areas again."
+  },
+  "changelogV150TilesOptOut": "Map tiles are on by default. Switch off “Map tiles” in Preferences to get a blank map right away, with no tile requests.",
+  "@changelogV150TilesOptOut": {
+    "description": "What’s new in 1.5.0: map tiles default to on and can be disabled immediately."
+  },
+  "changelogV150LockScreen": "On Android, Furtive can appear over the lock screen only while recording, including when paused. Past routes, exports and settings stay behind the lock screen.",
+  "@changelogV150LockScreen": {
+    "description": "What’s new in 1.5.0: Android lock-screen visibility is limited to recordings."
+  },
+  "changelogV150LiveShare": "Stopping a recording or a live share now cancels a share whose password is still being prepared. The browser can show your track with the map off from the start.",
+  "@changelogV150LiveShare": {
+    "description": "What’s new in 1.5.0: cancelling a pending live share and viewing its track with the map off."
+  },
+  "changelogV150PrivacyStorage": "iOS backups leave out recordings, logs and offline maps. Deleting an activity clears its data from the database, and GPX imports have size limits.",
+  "@changelogV150PrivacyStorage": {
+    "description": "What’s new in 1.5.0: iOS backup exclusions, activity deletion and GPX import limits."
+  },
   "prefThemeLight": "Light",
   "prefThemeDark": "Dark",
   "prefThemeWhite": "White",
