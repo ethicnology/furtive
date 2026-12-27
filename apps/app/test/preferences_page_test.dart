@@ -75,6 +75,29 @@ void main() {
   Finder milestoneSlider() =>
       find.byKey(const ValueKey('milestone-interval-slider'));
 
+  for (final (stored, selected) in [
+    (MapThemeEntity.white, MapThemeEntity.light),
+    (MapThemeEntity.grayscale, MapThemeEntity.dark),
+    (MapThemeEntity.black, MapThemeEntity.dark),
+  ]) {
+    testWidgets('the default basemap shows $selected for stored $stored', (
+      tester,
+    ) async {
+      final repo = PreferencesRepository.inMemory();
+      addTearDown(repo.close);
+      await repo.store((await repo.fetch()).copyWith(mapTheme: stored));
+
+      await pumpPage(tester, repo);
+
+      final dropdown = tester.widget<LabeledDropdown<MapThemeEntity>>(
+        find.byType(LabeledDropdown<MapThemeEntity>),
+      );
+      expect(dropdown.value, selected);
+      expect(dropdown.items, [MapThemeEntity.light, MapThemeEntity.dark]);
+      expect((await repo.fetch()).mapTheme, stored);
+    });
+  }
+
   testWidgets('failed initial load offers retry and recovers', (tester) async {
     final repo = _FailOnceReadRepository();
     await tester.pumpWidget(

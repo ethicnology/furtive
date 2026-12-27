@@ -12,6 +12,7 @@ import 'package:furtive/features/map/widgets/hold_to_confirm_button.dart';
 import 'package:furtive/features/activities/bloc/activities_bloc.dart';
 import 'package:furtive/features/activities/bloc/activities_event.dart';
 import 'package:furtive/features/activities/bloc/activities_state.dart';
+import 'package:furtive/features/activities/pages/activity_detail_page.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/map/bloc/map_event.dart';
 import 'package:furtive/features/map/bloc/map_state.dart';
@@ -505,14 +506,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 100));
 
     recording.update(const RecordingState());
-    await tester.pump();
-    await tester.pump(const Duration(milliseconds: 400));
+    // Deliver the recording state without rendering the newly pushed route.
+    // The detail page owns style validation and has its own tests.
+    await tester.idle();
 
     expect(activities.events.whereType<FetchActivities>(), hasLength(1));
-    // Asserted as a route pushed rather than as a rendered page: building the
-    // detail page reaches a real repository, which is that page's own test's
-    // business, not this one's.
     expect(pushes.routes, hasLength(1));
+    expect(find.byType(ActivityDetailPage), findsNothing);
+    expect(find.byType(SnackBar), findsNothing);
   });
 
   testWidgets('stopping reports the finished recording, once', (tester) async {

@@ -23,10 +23,8 @@ import 'support/fakes.dart';
 /// recording_bloc_test.dart and the stream lifecycle in
 /// position_stream_controller_test.dart.
 ///
-/// Most tests use the real GetMapStyleUrlUseCase: with no
-/// PROTOMAPS_KEY compiled in (the case under `flutter test`) it takes the
-/// genuine tileless path and returns a null style, which is exactly what the
-/// keyless FOSS build does at runtime.
+/// Most tests use a deterministic tileless style so the real basemap
+/// validation request does not run. URL resolution is tested in basemap.
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -71,15 +69,14 @@ void main() {
     LocationRepository? locationOverride,
   }) => MapBloc(
     recording: recording,
-    getMapStyleUrl: style ?? GetMapStyleUrlUseCase(preferences: preferences),
+    getMapStyleUrl: style ?? _TilelessStyle(preferences),
     location: locationOverride ?? location,
     positionStream: PositionStreamController(
       location: locationOverride ?? location,
       clock: clock,
     ),
-    // The same isolated store the style use case above reads: MapBloc reads
-    // the recording preferences on InitMap, and the default constructor would
-    // reach for the real settings database.
+    // MapBloc reads the recording preferences on InitMap. Use the same
+    // isolated store as the preference-aware style fake.
     preferences: preferences,
     // Reported as a non-Android platform so the facade short-circuits: the
     // compass is a native sensor stream with no meaning in a unit test, and
@@ -127,9 +124,8 @@ void main() {
   );
 
   test('a style-affecting setting re-resolves; another one does not', () async {
-    // Counting resolutions rather than watching the URL: this build has no
-    // tile key, so the answer is null either way — null is a first-class
-    // answer here, which makes it useless as a probe.
+    // Count resolutions rather than watching the URL: the tileless fake
+    // returns null on every call, independent of the stored theme.
     final style = _CountingStyle(preferences);
     final bloc = buildBloc(style: style);
     addTearDown(bloc.close);
@@ -556,11 +552,18 @@ void main() {
   });
 }
 
+class _TilelessStyle extends GetMapStyleUrlUseCase {
+  _TilelessStyle(PreferencesRepository preferences)
+    : super(preferences: preferences);
+
+  @override
+  Future<String?> call() async => null;
+}
+
 /// Counts how often the style is resolved, which is what distinguishes a
 /// full re-init from the lighter refresh.
-class _CountingStyle extends GetMapStyleUrlUseCase {
-  _CountingStyle(PreferencesRepository preferences)
-    : super(preferences: preferences);
+class _CountingStyle extends _TilelessStyle {
+  _CountingStyle(super.preferences);
 
   int calls = 0;
 

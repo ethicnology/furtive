@@ -81,6 +81,7 @@ void main() {
       await tester.tap(find.text('Next'));
       await tester.pumpAndSettle();
 
+      final themePicker = find.byType(LabeledDropdown<MapThemeEntity>);
       final verticalScrollable = find
           .byWidgetPredicate(
             (widget) =>
@@ -89,7 +90,7 @@ void main() {
           )
           .last;
       for (final dropdown in [
-        find.byType(LabeledDropdown<MapThemeEntity>),
+        themePicker,
         find.byType(LabeledDropdown<String?>),
       ]) {
         await tester.scrollUntilVisible(
@@ -100,6 +101,16 @@ void main() {
         await tester.ensureVisible(dropdown);
         await tester.pumpAndSettle();
         expect(dropdown.hitTestable(), findsOneWidget);
+        if (dropdown == themePicker) {
+          final themeDropdown = tester.widget<LabeledDropdown<MapThemeEntity>>(
+            themePicker,
+          );
+          expect(themeDropdown.value, MapThemeEntity.dark);
+          expect(themeDropdown.items, [
+            MapThemeEntity.light,
+            MapThemeEntity.dark,
+          ]);
+        }
         await tester.tap(dropdown);
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
