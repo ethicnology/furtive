@@ -1,11 +1,16 @@
 /// Which basemap style the map should load, in the reader's language, or
 /// none at all.
 ///
-/// None is a first-class answer, not a failure. A build compiled without a
-/// tile key renders a functional, tileless map, and a user who has turned
-/// tiles off gets exactly the same thing from a build that has one: every
-/// tile request discloses the viewport, and therefore an approximation of
-/// where someone is, to whoever serves it.
+/// The default basemap is keyless. None is a first-class answer, not a failure:
+/// both a build configured without a tile host and the Preferences tile opt-out
+/// render a functional, tileless map. Every tile request discloses the viewport
+/// to the host, and therefore an approximation of where someone is.
 library;
 
 export 'src/get_map_style_url_use_case.dart';
+export 'src/map_remote_data_source.dart'
+    show
+        bullMapStyleLabelLanguages,
+        defaultBasemapStyleUrlBase,
+        normalizeSelectableMapTheme,
+        selectableMapThemes;

@@ -14,10 +14,10 @@ import 'dart:io';
 ///   SOURCE_DATE_EPOCH    pinned timestamp; defaults to the source commit so
 ///                        Gradle, AGP and the Kotlin compiler emit
 ///                        deterministic timestamps
-///   PROTOMAPS_KEY, PROTOMAPS_URL, SHARE_VIEWER_URL, SHARE_RELAYS
-///                        inherited by the container and passed as --dart-define
-///                        only when non-blank, so an unset secret produces the
-///                        FOSS build rather than an empty define
+///   PROTOMAPS_URL        custom style base, or "none" for a tileless build
+///   PROTOMAPS_KEY        optional key, forwarded only for a custom style base
+///   SHARE_VIEWER_URL, SHARE_RELAYS
+///                        forwarded as --dart-define only when non-blank
 Future<void> main(List<String> args) async {
   final dryRun = args.contains('--dry-run');
   final environment = Platform.environment;
@@ -40,9 +40,20 @@ Future<void> main(List<String> args) async {
   final gradle = _gradleProperties();
   final epoch = _value(environment['SOURCE_DATE_EPOCH']) ?? _sourceDateEpoch();
 
+  // Match the basemap runtime and Makefile. The SDK-only release tool cannot
+  // import the Flutter basemap package for its default style URL constant.
+  final styleBase = _value(
+    environment['PROTOMAPS_URL'],
+  )?.replaceFirst(RegExp(r'/+$'), '');
+  final customStyle =
+      styleBase != null &&
+      styleBase.isNotEmpty &&
+      styleBase.toLowerCase() != 'none' &&
+      styleBase != 'https://maps.bullbitcoin.com/styles';
   final defineNames = <String>[
-    for (final name in const [
+    if (customStyle && _value(environment['PROTOMAPS_KEY']) != null)
       'PROTOMAPS_KEY',
+    for (final name in const [
       'PROTOMAPS_URL',
       'SHARE_VIEWER_URL',
       'SHARE_RELAYS',
@@ -51,13 +62,12 @@ Future<void> main(List<String> args) async {
   ];
 
   // Keep values in the environment, not on the container engine's command
-  // line. Expand them only as quoted arguments inside this static script.
-  const buildScript =
-      r'exec fvm flutter build "$1" "$2" '
-      r'${PROTOMAPS_KEY:+"--dart-define=PROTOMAPS_KEY=$PROTOMAPS_KEY"} '
-      r'${PROTOMAPS_URL:+"--dart-define=PROTOMAPS_URL=$PROTOMAPS_URL"} '
-      r'${SHARE_VIEWER_URL:+"--dart-define=SHARE_VIEWER_URL=$SHARE_VIEWER_URL"} '
-      r'${SHARE_RELAYS:+"--dart-define=SHARE_RELAYS=$SHARE_RELAYS"}';
+  // line. Expand them only as quoted arguments inside the container, using
+  // the allowlisted variable names above.
+  final buildScript = [
+    r'exec fvm flutter build "$1" "$2"',
+    for (final name in defineNames) '"--dart-define=$name=\$$name"',
+  ].join(' ');
 
   final containerOutput = format == 'aab'
       ? '/app/apps/app/build/app/outputs/bundle/$mode/app-$mode.aab'

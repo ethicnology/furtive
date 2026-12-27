@@ -3,6 +3,7 @@ import 'package:dart_mappable/dart_mappable.dart';
 
 part 'preferences_entity.mapper.dart';
 
+/// Preserves stored theme names, including flavors available only with custom styles.
 enum MapThemeEntity { light, dark, white, grayscale, black }
 
 /// Distances offered by the map-marker slider. The stored value is the actual
@@ -21,10 +22,9 @@ class PreferencesEntity with PreferencesEntityMappable {
   // the schema-v2 migration back-fills upgrading users with the '0.0.0'
   // sentinel so the post-upgrade changelog shows once.
   final String? lastShownChangelogVersion;
-  // Whether map tiles/style/sprites may be fetched from Protomaps. Defaults
-  // to true (today's behaviour). Off => the app renders the same tileless
-  // map as the keyless FOSS build, with zero tile requests, even if a
-  // PROTOMAPS_KEY was compiled in — see preferences_table.dart.
+  // Whether basemap resources may be fetched. Defaults to true; turning it
+  // off renders a tileless map with zero tile requests, regardless of the
+  // configured host. See preferences_table.dart.
   final bool mapTilesEnabled;
   // Whether the app may show on top of the Android lock screen. Defaults
   // to true (today's behaviour). See preferences_table.dart.

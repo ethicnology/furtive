@@ -17,14 +17,10 @@ class Preferences extends Table {
   // pubspec's version WITHOUT the trailing "+buildNumber" — so changing
   // only the build number won't re-trigger the changelog.
   TextColumn get lastShownChangelogVersion => text().nullable()();
-  // Opt-out for fetching Protomaps map tiles/style/sprites. Defaults to
-  // true (matches today's behaviour for anyone who compiled in a
-  // PROTOMAPS_KEY). Every map-tile request reveals the current viewport —
-  // and therefore an approximation of the user's live position and, via the
-  // activity detail page, past activity locations — to the tile host, tied
-  // to its API key and the requester's IP. Turning this off makes the app
-  // behave like the keyless FOSS build (a functional, tileless map) even
-  // when a key was compiled in. See docs/AUDIT-2026-07.md §5.
+  // Opt-out for fetching basemap resources. Defaults to true. Map tile
+  // requests reveal the viewport, and thereby approximate current or past
+  // activity locations, to the tile host. Turning this off renders a
+  // functional, tileless map with zero tile requests. See docs/AUDIT-2026-07.md §5.
   BoolColumn get mapTilesEnabled =>
       boolean().withDefault(const Constant(true))();
   // Whether MainActivity may show on top of the Android lock screen

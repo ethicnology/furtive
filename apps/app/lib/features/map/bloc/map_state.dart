@@ -24,8 +24,8 @@ class MapState with MapStateMappable {
     this.locationServiceEnabled,
   });
 
-  /// Resolved basemap style URL, or null for a tileless map (no PROTOMAPS_KEY
-  /// compiled in, or the user opted out of tile fetches). A URL rather than a
+  /// Resolved basemap style URL, or null for a tileless map (a disabled style
+  /// host or the user's tile opt-out). A URL rather than a
   /// parsed style because MapLibre Native fetches and parses it itself.
   final String? styleUrl;
   final PositionEntity? userLocation;

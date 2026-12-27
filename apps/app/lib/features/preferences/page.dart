@@ -1,4 +1,5 @@
 import 'package:activity_profile/activity_profile.dart';
+import 'package:basemap/basemap.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:furtive/labels/ui_languages.dart';
@@ -207,8 +208,8 @@ Widget _buildMapThemeSection(BuildContext context, PreferencesState state) {
       ),
       const SizedBox(height: 8),
       LabeledDropdown<MapThemeEntity>(
-        value: state.preferences.mapTheme,
-        items: MapThemeEntity.values,
+        value: normalizeSelectableMapTheme(state.preferences.mapTheme),
+        items: selectableMapThemes(),
         labelFor: (t) => mapThemeName(AppLocalizations.of(context), t),
         onChanged: (v) =>
             context.read<PreferencesBloc>().add(ChangeMapTheme(v)),

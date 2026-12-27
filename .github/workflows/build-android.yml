@@ -56,7 +56,6 @@ jobs:
         # The script uses `podman` directly; ubuntu-24.04 ships podman 4.9.3 preinstalled.
         env:
           MODE: ${{ inputs.mode }}
-          PROTOMAPS_KEY: ${{ secrets.PROTOMAPS_KEY }}
           SHARE_VIEWER_URL: ${{ vars.SHARE_VIEWER_URL }}
           SHARE_RELAYS: ${{ vars.SHARE_RELAYS }}
         run: dart run melos run apk

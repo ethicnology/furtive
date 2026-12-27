@@ -37,12 +37,14 @@ The Obtainium button opens on a device with [Obtainium](https://github.com/Imran
 
 ## Build-time flags
 
-- `PROTOMAPS_KEY` / `PROTOMAPS_URL` — map tiles, see "Reproducible builds"
-  below.
+- `PROTOMAPS_URL` — optional Protomaps-compatible style base; defaults to the keyless `https://maps.bullbitcoin.com/styles`. Use `PROTOMAPS_URL=none` for a tileless build.
+- `PROTOMAPS_KEY` — optional key for a custom `PROTOMAPS_URL`; not sent to the default style base. A key compiled into a mobile app can be extracted from the published APK.
 - `SHARE_VIEWER_URL` — canonical HTTPS origin of the deployed live viewer. Live
   sharing stays hidden when this is absent, rather than minting unusable links.
 - `SHARE_RELAYS` — optional comma-separated `wss://` relay list. Defaults to
   `nos.lol` and `relay.primal.net`.
+
+Turn off **Map tiles** in Preferences to use the map without style or tile requests. Recording and track display still work on a blank canvas.
 
 ## GPS signal loss
 
@@ -114,6 +116,8 @@ scripts too: `apk`, `reproducible`, `devcontainer:create` and
 
 ## Releases
 
+`make apk` and `make aab` build non-interactively with the keyless basemap by default. Export any build-time overrides before calling Make or the Melos `apk` script.
+
 Release artifacts are produced unsigned by Flutter (`signingConfig = null`
 in `apps/app/android/app/build.gradle.kts`) and signed out-of-band with
 `apksigner` / `zipalign`. Keystores never enter this repository — do
@@ -140,8 +144,4 @@ Debian and Android SDK repositories can replace the versions selected by their
 package managers. Release hashes remain the authority, and a third-party
 verification should use the release's documented container image and inputs.
 
-Empty/missing `PROTOMAPS_KEY` produces the FOSS path (no map tiles, but
-otherwise functional) — that's the variant anyone in the world can
-rebuild and verify bit-for-bit. The keyed variant is reproducible by
-anyone holding the same key. Mobile API keys are not secret in any
-case: anyone can extract one from a shipped APK via `strings`.
+The default build has maps without a tile key. To compare against a release built with custom `PROTOMAPS_*` or `SHARE_*` settings, rebuild with the same effective settings as well as the same source and toolchain inputs. The reproducibility check compares two builds with the configuration of the invocation; it does not establish that either one matches a published APK.

@@ -1,3 +1,4 @@
+import 'package:basemap/basemap.dart';
 import 'package:diagnostics/diagnostics.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:furtive/app/global.dart';
@@ -356,8 +357,8 @@ class _SettingsStep extends StatelessWidget {
           ),
           const SizedBox(height: 8),
           LabeledDropdown<MapThemeEntity>(
-            value: theme,
-            items: MapThemeEntity.values,
+            value: normalizeSelectableMapTheme(theme),
+            items: selectableMapThemes(),
             labelFor: (t) => mapThemeName(AppLocalizations.of(context), t),
             onChanged: onThemeChanged,
           ),

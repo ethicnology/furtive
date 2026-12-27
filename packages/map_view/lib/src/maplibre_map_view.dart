@@ -36,7 +36,7 @@ const blankMapLibreStyleJson = '{"version":8,"sources":{},"layers":[]}';
 /// was expensive turned out to be false.
 ///
 /// The rest of the case is structural rather than performance:
-///  * Protomaps' official styles are consumed unmodified. The old stack needed
+///  * The configured basemap styles are consumed unmodified. The old stack needed
 ///    `_patchTextFields` because vector_tile_renderer 6.x cannot parse MapLibre
 ///    `format` expressions, and a real Protomaps style contains 91 of them
 ///    nested in its label logic. Patching them away replaced Protomaps'
@@ -48,8 +48,8 @@ const blankMapLibreStyleJson = '{"version":8,"sources":{},"layers":[]}';
 /// Costs accepted knowingly: a large opaque native binary in a project whose
 /// selling point is auditability; the native SDK version must stay pinned (see
 /// android/app/build.gradle.kts) because upstream publishes pre-releases into
-/// the `13.0.+` range; glyphs and sprites are fetched from protomaps.github.io
-/// until they are bundled; and release-mode obfuscation must stay off, since
+/// the `13.0.+` range; glyphs and sprites are fetched from URLs in the
+/// configured basemap style; and release-mode obfuscation must stay off, since
 /// upstream has had two release-only rendering bugs tied to R8.
 class MapLibreMapView implements MapView {
   ml.MapController? _controller;
