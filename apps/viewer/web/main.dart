@@ -123,6 +123,8 @@ class LiveViewer {
   late final web.HTMLElement _startedElement = _element('started');
   late final web.HTMLElement _activityNote = _element('activity-note');
   late final web.HTMLElement _mapUnavailable = _element('map-unavailable');
+  late final web.HTMLElement _mapActions = _element('map-actions');
+  late final web.HTMLElement _shareEnded = _element('share-ended');
   late final web.HTMLButtonElement _mapButton = _button('map-toggle');
   late final web.HTMLButtonElement _followButton = _button('follow-toggle');
   late final web.HTMLFormElement _passwordPrompt =
@@ -773,6 +775,16 @@ class LiveViewer {
     if (_trackState.finished) {
       _clock?.cancel();
       _clock = null;
+      // A late observer can receive the end flag without a usable position.
+      final hasPosition = _trackState.lastFixAt != null;
+      _loading.setAttribute('hidden', '');
+      if (hasPosition) {
+        _shareEnded.setAttribute('hidden', '');
+        _mapActions.removeAttribute('hidden');
+      } else {
+        _shareEnded.removeAttribute('hidden');
+        _mapActions.setAttribute('hidden', '');
+      }
       _renderButtons();
     }
     _renderClock();
