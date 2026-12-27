@@ -83,6 +83,8 @@ class LocalDatabase extends _$LocalDatabase {
       // affects new statements — existing rows are not re-validated, so
       // this is safe to switch on for upgrading users.
       await customStatement('PRAGMA foreign_keys = ON');
+      // Zero freed B-tree content on DELETE at the SQLite level.
+      await customStatement('PRAGMA secure_delete = ON');
       if (details.wasCreated) {
         await into(
           preferences,
