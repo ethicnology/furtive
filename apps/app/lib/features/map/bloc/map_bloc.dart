@@ -134,6 +134,8 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
       final changed = seeded && style != _appliedStyle;
       _appliedStyle = style;
       if (!seeded || isClosed) return;
+      // Invalidate in-flight lookups before the refresh event is handled.
+      if (changed) _styleRevision++;
       add(
         changed ? const RefreshMapStyle() : const RefreshRecordingPreferences(),
       );
@@ -183,6 +185,7 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   StreamSubscription<RecordingState>? _recordingSub;
   StreamSubscription<PreferencesEntity>? _preferencesSub;
   (MapThemeEntity, bool, String?)? _appliedStyle;
+  int _styleRevision = 0;
   StreamSubscription<double>? _compassSub;
 
   /// Last profile handed to the stream controller. Tracked here rather than
@@ -296,6 +299,7 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   }
 
   Future<void> _onInitMap(InitMap event, Emitter<MapState> emit) async {
+    final styleRevision = _styleRevision;
     emit(state.copyWith(loadingStatus: LoadingStatus.localizing));
 
     // Loaded BEFORE the stream is opened below, so the first open already uses
@@ -324,9 +328,10 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
     unawaited(_recording.resumeOngoing());
 
     try {
+      final userLocation = await _location.getCurrentLocation();
       emit(
         state.copyWith(
-          userLocation: await _location.getCurrentLocation(),
+          userLocation: userLocation,
           locationServiceEnabled: true,
         ),
       );
@@ -343,19 +348,13 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
       logs.severe('InitMap getUserLocation', error: e, trace: s);
     }
 
-    emit(state.copyWith(loadingStatus: LoadingStatus.loadingMap));
     try {
-      final styleUrl = await _getMapStyleUrlUseCase();
-      logs.info(
-        'InitMap getStyleUrl: style '
-        '${styleUrl == null ? 'null (tileless)' : 'resolved'}',
-      );
-      emit(state.copyWith(styleUrl: styleUrl));
-    } catch (e, s) {
-      logs.severe('InitMap getStyleUrl', error: e, trace: s);
-      emit(state.copyWith(error: AppError(e.toString())));
+      // A preference change during GPS setup already scheduled its own lookup.
+      if (styleRevision != _styleRevision || emit.isDone) return;
+      emit(state.copyWith(loadingStatus: LoadingStatus.loadingMap));
+      await _resolveMapStyle(emit, styleRevision, 'InitMap');
     } finally {
-      emit(state.copyWith(loadingStatus: null));
+      if (!emit.isDone) emit(state.copyWith(loadingStatus: null));
     }
   }
 
@@ -365,16 +364,30 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   ) async {
     // Detach remote tiles without waiting for GPS or replacing the map with
     // a loading view. A newer preference can supersede a slow style lookup.
-    try {
-      final styleUrl = await _getMapStyleUrlUseCase();
-      emit(state.copyWith(styleUrl: styleUrl));
-    } catch (e, s) {
-      logs.severe('RefreshMapStyle getStyleUrl', error: e, trace: s);
-      emit(state.copyWith(error: AppError(e.toString())));
-    }
+    await _resolveMapStyle(emit, _styleRevision, 'RefreshMapStyle');
 
     // A single settings write may also change recording or control options.
     if (!emit.isDone) await _loadRecordingPreferences(emit);
+  }
+
+  Future<void> _resolveMapStyle(
+    Emitter<MapState> emit,
+    int revision,
+    String operation,
+  ) async {
+    try {
+      final styleUrl = await _getMapStyleUrlUseCase();
+      if (revision != _styleRevision || emit.isDone) return;
+      logs.info(
+        '$operation getStyleUrl: style '
+        '${styleUrl == null ? 'null (tileless)' : 'resolved'}',
+      );
+      emit(state.copyWith(styleUrl: styleUrl));
+    } catch (e, s) {
+      if (revision != _styleRevision || emit.isDone) return;
+      logs.severe('$operation getStyleUrl', error: e, trace: s);
+      emit(state.copyWith(error: AppError(e.toString())));
+    }
   }
 
   /// App returned to the foreground. If the stream died or went silent in the
