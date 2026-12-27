@@ -67,6 +67,12 @@ typedef LiveShareUpdateEncryptor =
       required String publisherSecretKey,
       required String recipientPublicKey,
     });
+typedef LiveShareSnapshotEncryptor =
+    Future<String> Function({
+      required ShareSnapshot snapshot,
+      required String publisherSecretKey,
+      required String recipientPublicKey,
+    });
 
 class WebSocketLiveShareRelay implements LiveShareRelay {
   WebSocketLiveShareRelay._(this._channel);
@@ -112,6 +118,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     Random? random,
     Duration publishFlushTimeout = const Duration(seconds: 5),
     LiveShareUpdateEncryptor encryptUpdate = encryptShareUpdate,
+    LiveShareSnapshotEncryptor encryptSnapshot = encryptShareSnapshot,
     String viewerBase = shareViewerUrl,
     List<String>? relayUrls,
   }) : _recording = recording,
@@ -120,13 +127,15 @@ class LiveShareCubit extends Cubit<LiveShareState> {
        _random = random ?? Random.secure(),
        _publishFlushTimeout = publishFlushTimeout,
        _encryptUpdate = encryptUpdate,
+       _encryptSnapshot = encryptSnapshot,
        viewerBase = viewerBase.trim(),
        relayUrls = List.unmodifiable(
-         relayUrls ??
-             _shareRelayConfig
-                 .split(',')
-                 .map((relay) => relay.trim())
-                 .where((relay) => relay.isNotEmpty),
+         (relayUrls ??
+                 _shareRelayConfig
+                     .split(',')
+                     .map((relay) => relay.trim())
+                     .where((relay) => relay.isNotEmpty))
+             .toSet(),
        ),
        super(const LiveShareState()) {
     _recordingSubscription = _recording.watch().listen(_onRecordingState);
@@ -135,6 +144,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   static const liveCadence = Duration(seconds: 10);
   static const snapshotCadence = Duration(seconds: 30);
   static const shareLifetime = Duration(hours: 12);
+  static const _relayCleanupTimeout = Duration(seconds: 1);
   static final _unsafeRelayReasonCharacters = RegExp(
     r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
   );
@@ -145,6 +155,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   final Random _random;
   final Duration _publishFlushTimeout;
   final LiveShareUpdateEncryptor _encryptUpdate;
+  final LiveShareSnapshotEncryptor _encryptSnapshot;
   final String viewerBase;
   final List<String> relayUrls;
 
@@ -155,7 +166,9 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   final Map<String, int> _reconnectAttempts = {};
   final Set<String> _rejectedRelays = {};
   _LiveShareSession? _session;
+  Timer? _expiryTimer;
   Future<void> _publishQueue = Future.value();
+  Future<void>? _closing;
   int _generation = 0;
   String? _trackedStartingActivityId;
   bool _startingActivityEnded = false;
@@ -177,7 +190,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
 
   /// Creates a share link, or returns null if the start was cancelled.
   Future<String?> start({String? password}) async {
-    if (isClosed) return null;
+    if (_closing != null || isClosed) return null;
     if (state.isActive) {
       return _session?.finishing == false ? state.link : null;
     }
@@ -193,7 +206,10 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     _startingActivityEnded = false;
 
     bool cancelled() {
-      if (isClosed || _generation != generation || _startingActivityEnded) {
+      if (_closing != null ||
+          isClosed ||
+          _generation != generation ||
+          _startingActivityEnded) {
         return true;
       }
       final tracked = _trackedStartingActivityId;
@@ -234,6 +250,9 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         topic: derived.topic,
         expiresAt: _clock.nowUtc().add(shareLifetime),
       );
+      _expiryTimer = Timer(shareLifetime, () {
+        if (_session == session) unawaited(_teardown());
+      });
       _bindActivity(session, _recording.state.activity);
       emit(
         LiveShareState(
@@ -250,7 +269,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     } on Object catch (error, trace) {
       if (cancelled()) return null;
       logs.severe('Start live share', error: error, trace: trace);
-      _session = null;
+      if (_session != null) unawaited(_teardown());
       emit(
         LiveShareState(totalRelays: relayUrls.length, error: error.toString()),
       );
@@ -259,12 +278,16 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   }
 
   /// Ends the share, telling observers before the sockets close.
-  Future<void> stop() async {
-    _generation++;
+  Future<void> stop() {
+    if (_closing case final closing?) return closing;
     final session = _session;
-    if (session?.finishing ?? false) return;
+    if (session == null) return _teardown();
+    return session.stopping ??= _stopSession(session);
+  }
+
+  Future<void> _stopSession(_LiveShareSession session) async {
     try {
-      if (session != null) await _notifyEnd(session);
+      await _notifyEnd(session);
     } finally {
       // An expired share may already have torn itself down while flushing.
       if (_session == session) await _teardown();
@@ -301,27 +324,48 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     }
   }
 
-  /// Tears down without notifying, for the cases where there is nobody left to
-  /// tell: an expired share, a failed start, a cubit being disposed.
+  /// Detaches all state before waiting on cleanup, so the futures below
+  /// cannot touch a subsequent session.
   Future<void> _teardown() async {
     _generation++;
     _session = null;
+    _expiryTimer?.cancel();
+    _expiryTimer = null;
     _publishQueue = Future.value();
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
     _reconnectTimers.clear();
-    for (final subscription in _relaySubscriptions.values) {
-      await subscription.cancel();
-    }
+    final subscriptions = _relaySubscriptions.values.toList();
     _relaySubscriptions.clear();
-    for (final relay in _relays.values) {
-      await relay.close();
-    }
+    final relays = _relays.values.toList();
     _relays.clear();
     _rejectedRelays.clear();
     _reconnectAttempts.clear();
     if (!isClosed) emit(const LiveShareState());
+    await Future.wait([
+      for (final subscription in subscriptions)
+        _cleanupRelay(subscription.cancel, 'cancel relay subscription'),
+      for (final relay in relays) _cleanupRelay(relay.close, 'close relay'),
+    ]);
+  }
+
+  Future<void> _cleanupRelay(
+    Future<void> Function() action,
+    String description,
+  ) async {
+    try {
+      await action().timeout(_relayCleanupTimeout);
+    } on Object catch (error, trace) {
+      logs.warning('Live share: $description', error: error, trace: trace);
+    }
+  }
+
+  bool _expireIfNeeded(_LiveShareSession session, DateTime now) {
+    if (session.expiresAt.isAfter(now)) return false;
+    // A final update would already have expired.
+    if (_session == session) unawaited(_teardown());
+    return true;
   }
 
   void clearError() {
@@ -339,28 +383,40 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   }
 
   Future<void> _openRelay(_LiveShareSession session, String url) async {
-    if (_session != session || _relays.containsKey(url)) return;
+    if (_session != session ||
+        _expireIfNeeded(session, _clock.nowUtc()) ||
+        session.finishing ||
+        _relays.containsKey(url)) {
+      return;
+    }
     LiveShareRelay? openedRelay;
     try {
       final relay = await _connectRelay(url);
       openedRelay = relay;
-      if (_session != session) {
-        await relay.close();
+      if (_session != session ||
+          _expireIfNeeded(session, _clock.nowUtc()) ||
+          session.finishing ||
+          _relays.containsKey(url)) {
+        await _cleanupRelay(relay.close, 'close unused relay');
         return;
       }
       _relays[url] = relay;
       _reconnectAttempts[url] = 0;
       _relaySubscriptions[url] = relay.messages.listen(
-        (message) => _onRelayMessage(session, url, message),
+        (message) {
+          if (_session == session && identical(_relays[url], relay)) {
+            _onRelayMessage(session, url, message);
+          }
+        },
         onError: (Object error, StackTrace trace) {
           logs.warning(
             'Live share relay disconnected: $url',
             error: error,
             trace: trace,
           );
-          _relayClosed(session, url);
+          _relayClosed(session, url, relay);
         },
-        onDone: () => _relayClosed(session, url),
+        onDone: () => _relayClosed(session, url, relay),
         cancelOnError: true,
       );
       _emitRelayHealth();
@@ -373,10 +429,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         error: error,
         trace: trace,
       );
-      if (identical(_relays[url], openedRelay)) {
-        await _removeRelay(url);
-      } else if (openedRelay != null) {
-        await openedRelay.close();
+      if (openedRelay != null) {
+        unawaited(_removeRelay(session, url, openedRelay));
       }
       _scheduleReconnect(session, url);
     }
@@ -416,48 +470,57 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   }
 
   void _rejectRelay(_LiveShareSession session, String url, String error) {
+    final relay = _relays[url];
+    if (relay == null) return;
     _rejectedRelays.add(url);
-    unawaited(_removeRejectedRelay(session, url, error));
+    unawaited(_removeRelay(session, url, relay));
+    _emitRelayHealth(error: error);
   }
 
-  Future<void> _removeRejectedRelay(
+  void _relayClosed(
     _LiveShareSession session,
     String url,
-    String error,
-  ) async {
-    await _removeRelay(url);
-    if (_session == session) _emitRelayHealth(error: error);
-  }
-
-  void _relayClosed(_LiveShareSession session, String url) {
-    if (_session != session || !_relays.containsKey(url)) return;
-    unawaited(_removeRelay(url));
+    LiveShareRelay relay,
+  ) {
+    if (_session != session || !identical(_relays[url], relay)) return;
+    unawaited(_removeRelay(session, url, relay));
     _scheduleReconnect(session, url);
   }
 
-  Future<void> _removeRelay(String url) async {
+  Future<void> _removeRelay(
+    _LiveShareSession session,
+    String url,
+    LiveShareRelay relay,
+  ) async {
+    if (_session != session || !identical(_relays[url], relay)) return;
+    _relays.remove(url);
     final subscription = _relaySubscriptions.remove(url);
-    if (subscription != null) await subscription.cancel();
-    final relay = _relays.remove(url);
-    if (relay != null) await relay.close();
-    _emitRelayHealth();
+    await Future.wait([
+      if (subscription != null)
+        _cleanupRelay(subscription.cancel, 'cancel relay subscription'),
+      _cleanupRelay(relay.close, 'close relay'),
+    ]);
   }
 
   void _scheduleReconnect(_LiveShareSession session, String url) {
     if (_session != session ||
+        _expireIfNeeded(session, _clock.nowUtc()) ||
+        _relays.containsKey(url) ||
         _rejectedRelays.contains(url) ||
         _reconnectTimers.containsKey(url)) {
       return;
     }
+    _emitRelayHealth();
+    if (session.finishing) return;
     final attempt = (_reconnectAttempts[url] ?? 0) + 1;
     _reconnectAttempts[url] = attempt;
     const delays = [1, 2, 4, 8, 16, 30];
     final delay = delays[(attempt - 1).clamp(0, delays.length - 1)];
     _reconnectTimers[url] = Timer(Duration(seconds: delay), () {
+      if (_session != session) return;
       _reconnectTimers.remove(url);
       unawaited(_openRelay(session, url));
     });
-    _emitRelayHealth();
   }
 
   /// Binds an armed share to the recording it will follow.
@@ -595,11 +658,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     ShareUpdate update, {
     bool forceSnapshot = false,
   }) async {
-    if (_session != session) return;
-    if (!session.expiresAt.isAfter(_clock.nowUtc())) {
-      // No notification: the event would carry an expiration already in the
-      // past, which relays are entitled to drop.
-      await _teardown();
+    if (_session != session || _expireIfNeeded(session, _clock.nowUtc())) {
       return;
     }
     final content = await _encryptUpdate(
@@ -624,12 +683,19 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     _LiveShareSession session, {
     LiveShareRelay? onlyRelay,
   }) async {
-    if (_session != session || session.history.isEmpty) return;
-    final content = await encryptShareSnapshot(
+    if (_session != session ||
+        session.history.isEmpty ||
+        (onlyRelay != null && session.finishing)) {
+      return;
+    }
+    final content = await _encryptSnapshot(
       snapshot: ShareSnapshot(session.history),
       publisherSecretKey: session.publisher.secret,
       recipientPublicKey: session.recipientPublicKey,
     );
+    // Catch-up is independent of the publish queue. Never let an in-flight
+    // catch-up overwrite the final snapshot on this relay.
+    if (onlyRelay != null && session.finishing) return;
     _sendEvent(
       session,
       kind: shareLastKnownKind,
@@ -645,6 +711,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     LiveShareRelay? onlyRelay,
   }) {
     if (_session != session) return;
+    final now = _clock.nowUtc();
+    if (_expireIfNeeded(session, now)) return;
     final event = Event.from(
       kind: kind,
       content: content,
@@ -652,7 +720,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       tags: shareEventTags(
         topic: session.topic,
         expiresAt: session.expiresAt,
-        now: _clock.nowUtc(),
+        now: now,
       ),
     );
     final message = event.serialize();
@@ -670,7 +738,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
           error: error,
           trace: trace,
         );
-        _relayClosed(session, entry.key);
+        _relayClosed(session, entry.key, entry.value);
       }
     }
   }
@@ -698,14 +766,13 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       };
 
   @override
-  Future<void> close() async {
-    _generation++;
-    await _recordingSubscription.cancel();
-    // Deliberately not stop(): a disposed cubit must not wait on the network,
-    // and the process is on its way out anyway.
-    await _teardown();
-    return super.close();
-  }
+  Future<void> close() => _closing ??= Future.microtask(() async {
+    // Do not initiate a network flush on disposal, but let an explicit stop
+    // already in flight hand its final update to the sockets.
+    final cleanup = _session?.stopping ?? _teardown();
+    await Future.wait([_recordingSubscription.cancel(), cleanup]);
+    await super.close();
+  });
 }
 
 ShareKeys _derivePasswordProtectedKeys(
@@ -742,4 +809,5 @@ class _LiveShareSession {
   /// Guards against a second final update: the recording stream keeps
   /// delivering while the last publication is still in flight.
   bool finishing = false;
+  Future<void>? stopping;
 }
