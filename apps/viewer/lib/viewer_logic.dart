@@ -2,6 +2,7 @@ import 'package:furtive_share/furtive_share.dart';
 
 const viewerMaximumUpdateAge = Duration(minutes: 15);
 const viewerMaximumFutureSkew = Duration(minutes: 2);
+const maxRawShareFragmentLength = ShareLink.maxFragmentLength * 3 + 16;
 
 enum ViewerUpdateResult { accepted, duplicate, tooOld, tooFarInFuture }
 
@@ -44,6 +45,30 @@ class RelayIngressLimiter {
 
   void didDequeue() {
     if (_queuedFrames > 0) _queuedFrames--;
+  }
+}
+
+/// Tracks retry delays for one relay using monotonic elapsed time.
+class RelayReconnectBackoff {
+  static const _healthyConnectionDuration = Duration(seconds: 10);
+
+  int _attempts = 0;
+  Duration? _firstFrameAt;
+
+  void receivedFrame(Duration now) {
+    _firstFrameAt ??= now;
+  }
+
+  /// Ends the current connection attempt and returns the next retry delay.
+  Duration nextDelay(Duration now) {
+    final firstFrameAt = _firstFrameAt;
+    _firstFrameAt = null;
+    if (firstFrameAt != null &&
+        now - firstFrameAt >= _healthyConnectionDuration) {
+      _attempts = 0;
+    }
+    const delays = [1, 2, 4, 8, 16, 30];
+    return Duration(seconds: delays[(_attempts++).clamp(0, delays.length - 1)]);
   }
 }
 
@@ -119,6 +144,9 @@ class ViewerTrackState {
 }
 
 String normalizeShareFragment(String input) {
+  if (input.length > maxRawShareFragmentLength) {
+    throw const ShareFormatException('link fragment is too long');
+  }
   var value = input.trim();
   if (value.startsWith('#')) value = value.substring(1);
   try {
@@ -126,22 +154,35 @@ String normalizeShareFragment(String input) {
   } on FormatException {
     // ShareLink.parse reports the malformed input without guessing.
   }
-  while (value.startsWith('/')) {
-    value = value.substring(1);
+  var start = 0;
+  var end = value.length;
+  while (start < end && value.codeUnitAt(start) == 0x2f) {
+    start++;
   }
-  while (value.endsWith('/')) {
-    value = value.substring(0, value.length - 1);
+  while (start < end && value.codeUnitAt(end - 1) == 0x2f) {
+    end--;
   }
-  return value.isEmpty ? '' : '#$value';
+  return start == end ? '' : '#${value.substring(start, end)}';
 }
 
 String shareFragmentShape(String fragment) {
-  final descriptor = fragment.startsWith('#')
-      ? fragment.substring(1)
-      : fragment;
-  final parts = descriptor.split('.');
-  return 'length ${fragment.length}, ${parts.length} segments, '
-      'segment lengths ${parts.map((part) => part.length).join('/')}';
+  const maxSegments = 8;
+  final limit = fragment.length.clamp(0, maxRawShareFragmentLength);
+  final lengths = <int>[];
+  var start = fragment.startsWith('#') ? 1 : 0;
+  var truncated = limit < fragment.length;
+  for (var i = start; i < limit; i++) {
+    if (fragment.codeUnitAt(i) != 0x2e) continue;
+    lengths.add(i - start);
+    start = i + 1;
+    if (lengths.length == maxSegments) {
+      truncated = true;
+      break;
+    }
+  }
+  if (lengths.length < maxSegments) lengths.add(limit - start);
+  return 'length ${fragment.length}, ${lengths.length} segments, '
+      'segment lengths ${lengths.join('/')}${truncated ? ' (truncated)' : ''}';
 }
 
 String formatViewerDuration(Duration duration) {

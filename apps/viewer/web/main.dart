@@ -85,7 +85,7 @@ class LiveViewer {
   final _channels = <String, WebSocketChannel>{};
   final _subscriptions = <String, StreamSubscription<dynamic>>{};
   final _reconnectTimers = <String, Timer>{};
-  final _reconnectAttempts = <String, int>{};
+  final _reconnectBackoffs = <String, RelayReconnectBackoff>{};
   final _relayUp = <String, bool>{};
   final _rejectedRelays = <String>{};
   final _relayMessages = <String, String>{};
@@ -161,19 +161,23 @@ class LiveViewer {
         : hashIndex < 0
         ? ''
         : href.substring(hashIndex);
-    final fragment = normalizeShareFragment(capturedFragment);
-    _log('Fragment captured (${fragment.length} characters)');
-    if (fragment.isEmpty) {
-      _showFatal('This link is incomplete');
-      return;
-    }
+    var fragment = capturedFragment;
     try {
+      fragment = normalizeShareFragment(fragment);
+      _log('Fragment captured (${fragment.length} characters)');
+      if (fragment.isEmpty) {
+        _showFatal('This link is incomplete');
+        return;
+      }
       _link = ShareLink.parse(fragment);
       _log('Share link decoded');
     } on Object catch (error) {
       final shape = shareFragmentShape(fragment);
-      _log('Share link rejected: ${error.runtimeType}: $error ($shape)');
-      _showFatal('This link is not valid', detail: '$error · $shape');
+      final detail = error is ShareFormatException
+          ? error.message
+          : error.runtimeType.toString();
+      _log('Share link rejected: $detail ($shape)');
+      _showFatal('This link is not valid', detail: '$detail · $shape');
       return;
     }
     String? password;
@@ -214,6 +218,7 @@ class LiveViewer {
 
     for (final url in _link!.relays) {
       _relayUp[url] = false;
+      _reconnectBackoffs[url] = RelayReconnectBackoff();
       _connectRelay(url);
     }
     _renderStatus();
@@ -297,11 +302,8 @@ class LiveViewer {
         _reconnectTimers.containsKey(url)) {
       return;
     }
-    final attempt = (_reconnectAttempts[url] ?? 0) + 1;
-    _reconnectAttempts[url] = attempt;
-    const delays = [1, 2, 4, 8, 16, 30];
-    final seconds = delays[(attempt - 1).clamp(0, delays.length - 1)];
-    _reconnectTimers[url] = Timer(Duration(seconds: seconds), () {
+    final delay = _reconnectBackoffs[url]!.nextDelay(_startup.elapsed);
+    _reconnectTimers[url] = Timer(delay, () {
       _reconnectTimers.remove(url);
       _connectRelay(url);
     });
@@ -413,10 +415,10 @@ class LiveViewer {
       );
       return;
     }
-    if (message.messageType == MessageType.eose) {
-      _reconnectAttempts[url] = 0;
+    if (message.messageType == MessageType.eose ||
+        message.messageType == MessageType.event) {
+      _reconnectBackoffs[url]!.receivedFrame(_startup.elapsed);
       _setRelay(url, true);
-      return;
     }
     if (message.messageType == MessageType.auth) {
       _rejectRelay(url, 'auth-required: NIP-42 is not supported');
@@ -428,8 +430,6 @@ class LiveViewer {
     }
     if (message.messageType != MessageType.event) return;
 
-    _reconnectAttempts[url] = 0;
-    _setRelay(url, true);
     final event = message.message as Event;
 
     if (event.pubkey != _link!.publisherPublicKey) return;
@@ -538,7 +538,11 @@ class LiveViewer {
         }.jsify()!,
       );
     }
-    _installTiles();
+    if (_tiles) {
+      _installTiles();
+    } else {
+      _showTrack();
+    }
   }
 
   void _installTiles() {
@@ -680,18 +684,19 @@ class LiveViewer {
   }
 
   void _toggleTiles() {
-    final map = _map;
     _tiles = !_tiles;
-    if (map != null) {
+    if (_tiles) {
+      _installTiles();
+    } else {
+      _tileFallback?.cancel();
+      _tileFallback = null;
+      final map = _map;
       final tileLayer = _tileLayer;
-      if (_tiles) {
-        _tileLayer = null;
-        _installTiles();
-      } else if (tileLayer != null) {
-        map.removeLayer(tileLayer);
-        _tileLayer = null;
-        _showTrack();
+      if (map != null) {
+        if (tileLayer != null) map.removeLayer(tileLayer);
+        if (_track.isNotEmpty) _showTrack();
       }
+      _tileLayer = null;
     }
     _renderButtons();
   }
