@@ -9,6 +9,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
     # Pinned to 24.04 for consistency with build-android.yml.

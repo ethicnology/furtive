@@ -8,6 +8,9 @@ on:
         options: [release, debug]
         default: release
 
+permissions:
+  contents: read
+
 jobs:
   build:
     # Pinned to 24.04. 26.04 runner not yet provided by GitHub
