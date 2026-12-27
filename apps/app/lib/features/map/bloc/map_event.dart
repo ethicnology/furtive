@@ -16,11 +16,15 @@ class SelectActivityType extends MapEvent {
 /// Re-read the recording preferences (control side, sampling detail, last
 /// activity) and apply them.
 ///
-/// Separate from [InitMap] on purpose: InitMap also re-resolves the basemap
-/// style and flashes the loading UI, which is the wrong price for flipping a
-/// switch that only moves buttons.
+/// Separate from [RefreshMapStyle] so moving buttons or changing sampling
+/// does not also resolve the basemap style.
 class RefreshRecordingPreferences extends MapEvent {
   const RefreshRecordingPreferences();
+}
+
+/// Resolve a changed basemap preference without restarting map or GPS setup.
+class RefreshMapStyle extends MapEvent {
+  const RefreshMapStyle();
 }
 
 /// A new device heading from the compass.
@@ -41,7 +45,7 @@ class ApplyMovementProfile extends MapEvent {
 
 /// Opens the position stream, resumes any ongoing recording, fetches a one-shot
 /// fix and loads the tile style. Idempotent — safe to re-fire (MapPage.initState,
-/// the onboarding finish and a preferences change all dispatch it).
+/// the onboarding finish and a closed position stream all dispatch it).
 class InitMap extends MapEvent {
   const InitMap();
 }

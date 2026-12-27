@@ -59,6 +59,7 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
            positionStream ?? PositionStreamController(location: location),
        super(const MapState()) {
     on<InitMap>(_onInitMap);
+    on<RefreshMapStyle>(_onRefreshMapStyle, transformer: restartable());
     on<EnsureTracking>(_onEnsureTracking);
     on<LocationServiceChanged>(
       (event, emit) =>
@@ -133,10 +134,9 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
       final changed = seeded && style != _appliedStyle;
       _appliedStyle = style;
       if (!seeded || isClosed) return;
-      // The style is resolved from the theme, the tile opt-out and the map
-      // label language. Anything else only moves buttons or changes the
-      // sampling rate, and re-resolving for those flashes the loading UI.
-      add(changed ? const InitMap() : const RefreshRecordingPreferences());
+      add(
+        changed ? const RefreshMapStyle() : const RefreshRecordingPreferences(),
+      );
     });
 
     _recordingSub = _recording.watch().listen((recordingState) {
@@ -209,11 +209,12 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   }
 
   /// Pulls the recording preferences into state and pushes the sampling detail
-  /// down to the stream controller. Shared by [InitMap] and
-  /// [RefreshRecordingPreferences] so the two can never drift apart.
+  /// down to the stream controller. Shared by [InitMap] and the preference
+  /// refresh events so they can never drift apart.
   Future<void> _loadRecordingPreferences(Emitter<MapState> emit) async {
     try {
       final preferences = await _preferences.fetch();
+      if (emit.isDone) return;
       emit(
         state.copyWith(
           selectedActivityType: preferences.lastActivityType,
@@ -356,6 +357,24 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
     } finally {
       emit(state.copyWith(loadingStatus: null));
     }
+  }
+
+  Future<void> _onRefreshMapStyle(
+    RefreshMapStyle event,
+    Emitter<MapState> emit,
+  ) async {
+    // Detach remote tiles without waiting for GPS or replacing the map with
+    // a loading view. A newer preference can supersede a slow style lookup.
+    try {
+      final styleUrl = await _getMapStyleUrlUseCase();
+      emit(state.copyWith(styleUrl: styleUrl));
+    } catch (e, s) {
+      logs.severe('RefreshMapStyle getStyleUrl', error: e, trace: s);
+      emit(state.copyWith(error: AppError(e.toString())));
+    }
+
+    // A single settings write may also change recording or control options.
+    if (!emit.isDone) await _loadRecordingPreferences(emit);
   }
 
   /// App returned to the foreground. If the stream died or went silent in the

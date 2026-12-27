@@ -12,6 +12,8 @@ import 'package:geo/geo.dart';
 import 'package:maplibre/maplibre.dart' as ml;
 import 'package:ui_kit/ui_kit.dart';
 
+const blankMapLibreStyleJson = '{"version":8,"sources":{},"layers":[]}';
+
 /// [MapView] backed by MapLibre Native.
 ///
 /// WHY THIS REPLACES flutter_map + vector_map_tiles
@@ -91,7 +93,10 @@ class MapLibreMapView implements MapView {
   }) {
     final centre = initialCentre;
     final me = showUserLocation ? userPosition : null;
-    return ml.MapLibreMap(
+    // Raw JSON leaves the track on a blank canvas. An empty string is
+    // interpreted as a Flutter asset path, not as an empty style.
+    final effectiveStyle = styleUrl ?? blankMapLibreStyleJson;
+    return _MapWithLiveStyle(
       options: ml.MapOptions(
         // Hybrid composition, not the plugin's `tlhc_vd` default.
         //
@@ -106,9 +111,7 @@ class MapLibreMapView implements MapView {
         // Hybrid composition puts the real Android view in the hierarchy
         // instead. It costs a little and it is the mode that works everywhere.
         androidMode: ml.AndroidPlatformViewMode.hc,
-        // An empty style renders MapLibre's own blank canvas, which is exactly
-        // the tile-less mode: the track still draws over it.
-        initStyle: styleUrl ?? '',
+        initStyle: effectiveStyle,
         initCenter: centre == null
             ? null
             : ml.Geographic(lon: centre.longitude, lat: centre.latitude),
@@ -322,4 +325,65 @@ class MapLibreMapView implements MapView {
   Future<void> dispose() async {
     _controller = null;
   }
+}
+
+class _MapWithLiveStyle extends StatefulWidget {
+  const _MapWithLiveStyle({
+    required this.options,
+    required this.gestureRecognizers,
+    required this.onMapCreated,
+    required this.onEvent,
+    required this.layers,
+    required this.children,
+  });
+
+  final ml.MapOptions options;
+  final Set<Factory<OneSequenceGestureRecognizer>> gestureRecognizers;
+  final ml.MapCreatedCallback onMapCreated;
+  final ml.MapEventCallback onEvent;
+  final List<ml.Layer> layers;
+  final List<Widget> children;
+
+  String get effectiveStyle => options.initStyle;
+
+  @override
+  State<_MapWithLiveStyle> createState() => _MapWithLiveStyleState();
+}
+
+class _MapWithLiveStyleState extends State<_MapWithLiveStyle> {
+  late final String _initialStyle;
+  ml.MapController? _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _initialStyle = widget.effectiveStyle;
+  }
+
+  @override
+  void didUpdateWidget(covariant _MapWithLiveStyle oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.effectiveStyle != oldWidget.effectiveStyle) {
+      _controller?.setStyle(widget.effectiveStyle);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => ml.MapLibreMap(
+    options: widget.options,
+    gestureRecognizers: widget.gestureRecognizers,
+    onMapCreated: (controller) {
+      if (!mounted) return;
+      _controller = controller;
+      // The platform view may have captured its creation options before the
+      // preference changed. Catch it up without replacing the view or camera.
+      if (widget.effectiveStyle != _initialStyle) {
+        controller.setStyle(widget.effectiveStyle);
+      }
+      widget.onMapCreated(controller);
+    },
+    onEvent: widget.onEvent,
+    layers: widget.layers,
+    children: widget.children,
+  );
 }
