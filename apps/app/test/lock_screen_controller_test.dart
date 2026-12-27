@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:activities/activities.dart';
@@ -79,10 +80,13 @@ void main() {
     await db.close();
   });
 
-  LockScreenController startController() {
+  LockScreenController startController({
+    PreferencesRepository? preferencesOverride,
+    RecordingSession? recordingOverride,
+  }) {
     final controller = LockScreenController(
-      recording: recording,
-      preferences: preferences,
+      recording: recordingOverride ?? recording,
+      preferences: preferencesOverride ?? preferences,
     );
     addTearDown(controller.dispose);
     return controller;
@@ -152,6 +156,75 @@ void main() {
     expect(calls, [false, true, false, true]);
   });
 
+  test('a preferences watch error hides the app until a valid value', () async {
+    final watched = _WatchedPreferences();
+    addTearDown(watched.close);
+    final enabled = (await preferences.fetch()).copyWith(
+      showOnLockScreen: true,
+    );
+    startController(preferencesOverride: watched);
+    await recording.start();
+    watched.updates.add(enabled);
+    await drainUpdates();
+    expect(calls, [false, true]);
+
+    watched.updates.addError(StateError('preferences unavailable'));
+    await drainUpdates();
+    expect(calls, [false, true, false]);
+
+    watched.updates.add(enabled);
+    await drainUpdates();
+    expect(calls, [false, true, false, true]);
+  });
+
+  test('a recording watch error hides the app until a valid value', () async {
+    await setPreference(true);
+    await recording.start();
+    final watched = _WatchedRecording(recording.state);
+    addTearDown(watched.closeUpdates);
+    startController(recordingOverride: watched);
+    watched.updates.add(watched.state);
+    await drainUpdates();
+    expect(calls, [false, true]);
+
+    watched.updates.addError(StateError('recording unavailable'));
+    await drainUpdates();
+    expect(calls, [false, true, false]);
+
+    watched.updates.add(watched.state);
+    await drainUpdates();
+    expect(calls, [false, true, false, true]);
+  });
+
+  test('a failed native disable is retried on a later update', () async {
+    await setPreference(true);
+    startController();
+    await recording.start();
+    await drainUpdates();
+    expect(calls, [false, true]);
+
+    var nativeEnabled = true;
+    var failOnce = true;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final enabled = call.arguments as bool;
+      calls.add(enabled);
+      if (!enabled && failOnce) {
+        failOnce = false;
+        throw PlatformException(code: 'disable failed');
+      }
+      nativeEnabled = enabled;
+      return null;
+    });
+    await setPreference(false);
+    expect(calls, [false, true, false], reason: 'no automatic retry loop');
+    expect(nativeEnabled, isTrue);
+
+    await recording.stop();
+    await drainUpdates();
+    expect(calls, [false, true, false, false]);
+    expect(nativeEnabled, isFalse);
+  });
+
   test('cold start restores visibility for an ongoing recording', () async {
     await setPreference(true);
     await recording.start();
@@ -183,4 +256,35 @@ void main() {
     await drainUpdates();
     expect(calls, [false, true]);
   });
+}
+
+class _WatchedPreferences extends PreferencesRepository {
+  _WatchedPreferences() : super.inMemory();
+
+  final updates = StreamController<PreferencesEntity>();
+
+  @override
+  Stream<PreferencesEntity> watch() => updates.stream;
+
+  @override
+  Future<void> close() async {
+    await updates.close();
+    await super.close();
+  }
+}
+
+class _WatchedRecording implements RecordingSession {
+  _WatchedRecording(this.state);
+
+  @override
+  final RecordingState state;
+  final updates = StreamController<RecordingState>();
+
+  @override
+  Stream<RecordingState> watch() => updates.stream;
+
+  Future<void> closeUpdates() => updates.close();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
