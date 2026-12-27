@@ -10,11 +10,50 @@ void main() {
     expect(normalizeShareFragment(''), isEmpty);
   });
 
+  test('checks the raw fragment length before trimming or decoding', () {
+    const rawLimit = ShareLink.maxFragmentLength * 3 + 16;
+    final encoded = '%61' * ShareLink.maxFragmentLength;
+    final atLimit = ' ' * (rawLimit - encoded.length) + encoded;
+    expect(
+      normalizeShareFragment(atLimit),
+      '#${'a' * ShareLink.maxFragmentLength}',
+    );
+    expect(
+      () => normalizeShareFragment('$atLimit '),
+      throwsA(
+        isA<ShareFormatException>().having(
+          (error) => error.message,
+          'message',
+          'link fragment is too long',
+        ),
+      ),
+    );
+  });
+
   test('fragment diagnostics disclose shape, not content', () {
     final shape = shareFragmentShape('#v1.publisher.secret.relays');
 
     expect(shape, 'length 27, 4 segments, segment lengths 2/9/6/6');
     expect(shape, isNot(contains('secret')));
+  });
+
+  test('fragment diagnostics bound the number of segments inspected', () {
+    final shape = shareFragmentShape('#${'x.' * 100000}');
+
+    expect(
+      shape,
+      'length 200001, 8 segments, segment lengths 1/1/1/1/1/1/1/1 (truncated)',
+    );
+  });
+
+  test('fragment diagnostics do not scan beyond the prefix limit', () {
+    final shape = shareFragmentShape('#${'x' * 100000}.tail');
+    const prefixLength = ShareLink.maxFragmentLength * 3 + 15;
+
+    expect(
+      shape,
+      'length 100006, 1 segments, segment lengths $prefixLength (truncated)',
+    );
   });
 
   test('duration and pace carry rounded seconds correctly', () {
@@ -207,6 +246,36 @@ void main() {
       expect(isPermanentRelayClosure('rate-limited: slow down'), isFalse);
     },
   );
+
+  test('relay reconnect backoff grows despite short-lived connections', () {
+    final backoff = RelayReconnectBackoff();
+    var elapsed = Duration.zero;
+
+    for (final seconds in [1, 2, 4, 8, 16, 30, 30]) {
+      backoff.receivedFrame(elapsed);
+      elapsed += const Duration(milliseconds: 9999);
+      final delay = backoff.nextDelay(elapsed);
+      expect(delay, Duration(seconds: seconds));
+      elapsed += delay;
+    }
+  });
+
+  test('relay reconnect backoff resets after a sustained connection', () {
+    final backoff = RelayReconnectBackoff();
+
+    expect(backoff.nextDelay(Duration.zero), const Duration(seconds: 1));
+    backoff.receivedFrame(const Duration(seconds: 1));
+    backoff.receivedFrame(const Duration(seconds: 10));
+    expect(
+      backoff.nextDelay(const Duration(seconds: 11)),
+      const Duration(seconds: 1),
+    );
+    // A failed connection without any frames cannot use the last one's age.
+    expect(
+      backoff.nextDelay(const Duration(seconds: 35)),
+      const Duration(seconds: 2),
+    );
+  });
 
   test('relay ingress is bounded by queue depth and window rate', () {
     final now = DateTime.utc(2026, 7, 31, 12);
