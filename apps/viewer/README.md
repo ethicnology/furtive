@@ -12,7 +12,7 @@ From the repository root:
 fvm exec dart run melos run viewer:build
 ```
 
-The static output in `build/viewer/` includes Leaflet 1.9.4 and its images, downloaded and verified by SHA-256, the digest-pinned Protomaps Leaflet renderer and third-party notices, and the locally hosted Space Grotesk font and OFL license. The application JS and CSS use content-hashed filenames; the packager removes superseded versions when the output directory is reused.
+The static output in `build/viewer/` includes Leaflet 1.9.4 and its images, verified by SHA-256, and its BSD-2-Clause license (`vendor/leaflet.LICENSE`). The digest-pinned Protomaps Leaflet renderer ships with its BSD-3-Clause license and bundled dependencies' `THIRD_PARTY_NOTICES`. The locally hosted Space Grotesk font ships with its own OFL license. The application JS and CSS use content-hashed filenames; the packager removes superseded versions when the output directory is reused.
 
 ## Hosting contract
 
@@ -26,6 +26,8 @@ The host must serve:
   while refusing frames, objects, sensors, and referrers.
 
 **Migrating from raster:** replace the old `.png` source with a compatible vector tile endpoint and rebuild/redeploy the viewer. Packaging rejects raster URLs; renaming PNG files is not a migration. Existing share links still work, and the encrypted track does not depend on the basemap.
+
+Individual MVT responses are limited to 8 MiB, checked against `Content-Length` when available and again against the decoded body size. Ten sampled public z15 tiles around Hyde Park were 21,311–169,973 bytes decoded; the cap leaves room for dense tiles.
 
 The HTML sends `no-referrer`, and tile fetches enforce it too. The tile host still sees the visitor's IP address and viewed tile coordinates; for cross-origin requests it also receives the viewer's CORS `Origin`. It never receives the link fragment or the decrypted positions. Never move the key material in the fragment to a query parameter or send it in logs or telemetry.
 
