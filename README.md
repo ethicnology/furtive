@@ -86,6 +86,8 @@ the pure-Dart wire format and cryptography both of them share. One lockfile
 resolves all three, and each declares what it may depend on in its
 `module.yaml`.
 
+Install Python 3.11 or newer and Node.js 18.1 or newer for `verify`. The viewer packager and its tests use only the Python and Node.js standard libraries; no npm install is needed.
+
 Melos runs every task, defined in the `melos:` section of the root
 `pubspec.yaml`. The scripts call `flutter` and `dart` from the PATH, so they
 are identical in CI, which installs Flutter directly, and locally, where
@@ -101,7 +103,7 @@ fvm exec dart run melos run verify
 `verify` is exactly what CI runs: generation, ARB key parity across every
 locale, module boundaries, the dependency graph, formatting, analysis with
 `--fatal-infos`, the share-layer boundary, every member's tests with
-coverage, the coverage floor, and both viewer packagings.
+coverage, the coverage floor, the viewer package and basemap regression tests, and both viewer packagings.
 `fvm exec dart run melos run --list` shows the individual scripts; the
 useful ones during development are `generate`, `analyze`, `test`,
 `architecture` and `app`.
