@@ -59,18 +59,23 @@ void main() {
   LiveShareCubit buildCubit({
     String viewerBase = 'http://localhost:8080',
     List<String> relayUrls = const ['wss://relay.example'],
+    LiveShareRelayConnector? relayConnector,
     Duration publishFlushTimeout = const Duration(seconds: 5),
     LiveShareUpdateEncryptor encryptUpdate = encryptShareUpdate,
+    LiveShareSnapshotEncryptor encryptSnapshot = encryptShareSnapshot,
   }) => LiveShareCubit(
     recording: recording,
-    relayConnector: (_) async {
-      relayConnections++;
-      return relay;
-    },
+    relayConnector:
+        relayConnector ??
+        (_) async {
+          relayConnections++;
+          return relay;
+        },
     clock: clock,
     random: Random(7),
     publishFlushTimeout: publishFlushTimeout,
     encryptUpdate: encryptUpdate,
+    encryptSnapshot: encryptSnapshot,
     viewerBase: viewerBase,
     relayUrls: relayUrls,
   );
@@ -391,6 +396,289 @@ void main() {
     expect(relay.sent, isEmpty);
   });
 
+  test(
+    'stop reaches idle and closes other relays despite a stalled close',
+    () async {
+      final releaseClose = Completer<void>();
+      final slowRelay = _FakeRelay(onClose: () => releaseClose.future);
+      final cubit = buildCubit(
+        relayUrls: ['wss://slow.example', 'wss://healthy.example'],
+        relayConnector: (url) async => url.contains('slow') ? slowRelay : relay,
+      );
+      addTearDown(cubit.close);
+      await cubit.start();
+
+      final stopping = cubit.stop();
+      try {
+        await Future<void>.delayed(Duration.zero);
+        expect(cubit.state.status, LiveShareStatus.idle);
+        expect(relay.closed, isTrue);
+        await stopping.timeout(const Duration(seconds: 2));
+      } finally {
+        releaseClose.complete();
+        await stopping;
+      }
+    },
+  );
+
+  test('a throwing close does not prevent other relay cleanup', () async {
+    final broken = _FakeRelay(onClose: () => throw StateError('close failed'));
+    final cubit = buildCubit(
+      relayUrls: ['wss://broken.example', 'wss://healthy.example'],
+      relayConnector: (url) async => url.contains('broken') ? broken : relay,
+    );
+    addTearDown(cubit.close);
+    await cubit.start();
+
+    await cubit.stop();
+
+    expect(cubit.state.status, LiveShareStatus.idle);
+    expect(relay.closed, isTrue);
+  });
+
+  test('overlapping stops detach each relay only once', () async {
+    final releaseClose = Completer<void>();
+    final closeEntered = Completer<void>();
+    final oldRelay = _FakeRelay(
+      onClose: () {
+        if (!closeEntered.isCompleted) closeEntered.complete();
+        return releaseClose.future;
+      },
+    );
+    final cubit = buildCubit(relayConnector: (_) async => oldRelay);
+    addTearDown(cubit.close);
+    await cubit.start();
+
+    final stopping = cubit.stop();
+    await closeEntered.future;
+    final stoppingAgain = cubit.stop();
+    try {
+      await Future<void>.delayed(Duration.zero);
+      expect(oldRelay.closeCalls, 1);
+    } finally {
+      releaseClose.complete();
+      await Future.wait([stopping, stoppingAgain]);
+    }
+  });
+
+  test('old cleanup cannot close a new relay at the same URL', () async {
+    final cancelEntered = Completer<void>();
+    final releaseCancel = Completer<void>();
+    final oldRelay = _FakeRelay(
+      onCancel: () {
+        cancelEntered.complete();
+        return releaseCancel.future;
+      },
+    );
+    var connections = 0;
+    final cubit = buildCubit(
+      relayConnector: (_) async => connections++ == 0 ? oldRelay : relay,
+    );
+    addTearDown(cubit.close);
+    await cubit.start();
+    oldRelay.addIncoming('["AUTH","challenge"]');
+    await cancelEntered.future;
+
+    try {
+      await cubit.stop().timeout(const Duration(seconds: 2));
+      final newLink = await cubit.start();
+      expect(newLink, isNotNull);
+      releaseCancel.complete();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(relay.closed, isFalse);
+      expect(cubit.state.link, newLink);
+      expect(cubit.state.connectedRelays, 1);
+    } finally {
+      if (!releaseCancel.isCompleted) releaseCancel.complete();
+    }
+  });
+
+  test('rejects starts as soon as close begins', () async {
+    final cubit = buildCubit();
+    final closing = cubit.close();
+    final link = await cubit.start();
+    await closing;
+
+    expect(link, isNull);
+    expect(relayConnections, 0);
+  });
+
+  test('opens each distinct configured relay only once in order', () async {
+    const urls = ['wss://relay.example/Path', 'wss://relay.example/path'];
+    final opened = <String>[];
+    final cubit = buildCubit(
+      relayUrls: [urls.first, urls.last, urls.first],
+      relayConnector: (url) async {
+        opened.add(url);
+        return _FakeRelay();
+      },
+    );
+    addTearDown(cubit.close);
+
+    final link = (await cubit.start())!;
+    expect(opened, urls);
+    expect(ShareLink.parse(link).relays, urls);
+    expect(cubit.state.totalRelays, urls.length);
+  });
+
+  test('share expires while paused without a new fix', () async {
+    await startRecording();
+    final cubit = buildCubit();
+    addTearDown(cubit.close);
+    void Function()? expire;
+    final link = (await runZoned(
+      cubit.start,
+      zoneSpecification: ZoneSpecification(
+        createTimer: (self, parent, zone, delay, callback) {
+          if (delay == LiveShareCubit.shareLifetime) expire = callback;
+          return parent.createTimer(zone, delay, callback);
+        },
+      ),
+    ))!;
+    await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+    clock.advance(const Duration(seconds: 2));
+    await recording.pause();
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      (await decryptLiveUpdates(link)).last.position.status,
+      SharePointStatus.paused,
+    );
+    expect(recording.state.isPaused, isTrue);
+    expect(cubit.state.isActive, isTrue);
+
+    clock.advance(LiveShareCubit.shareLifetime);
+    expire?.call();
+    await Future<void>.delayed(Duration.zero);
+
+    expect(cubit.state.status, LiveShareStatus.idle);
+    expect(relay.closed, isTrue);
+  });
+
+  test(
+    'does not reconnect after expiry even before the expiry timer fires',
+    () async {
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      void Function()? reconnect;
+      await runZoned(
+        cubit.start,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            final timer = parent.createTimer(zone, delay, callback);
+            if (delay == const Duration(seconds: 1)) {
+              reconnect = () {
+                timer.cancel();
+                callback();
+              };
+            }
+            return timer;
+          },
+        ),
+      );
+      await relay.close();
+      await Future<void>.delayed(Duration.zero);
+      expect(reconnect, isNotNull);
+
+      clock.advance(LiveShareCubit.shareLifetime);
+      reconnect!();
+      await Future<void>.delayed(Duration.zero);
+
+      expect(relayConnections, 1);
+      expect(cubit.state.status, LiveShareStatus.idle);
+    },
+  );
+
+  test('slow relay catch-up cannot replace the final snapshot', () async {
+    final connecting = Completer<LiveShareRelay>();
+    final initialSnapshot = Completer<void>();
+    final catchUpEncrypting = Completer<void>();
+    final releaseCatchUp = Completer<String>.sync();
+    final ordinaryUpdate = Completer<void>();
+    var publishingAfterCatchUp = false;
+    String? finalContent;
+    final healthy = _FakeRelay(
+      onSend: (message) {
+        final event = Event.deserialize(message);
+        if (event.kind == shareLastKnownKind && !initialSnapshot.isCompleted) {
+          initialSnapshot.complete();
+        }
+        if (event.kind == shareLiveKind &&
+            publishingAfterCatchUp &&
+            !ordinaryUpdate.isCompleted) {
+          ordinaryUpdate.complete();
+        }
+      },
+    );
+    late String initialContent;
+    final slow = _FakeRelay(
+      onSend: (message) {
+        if (Event.deserialize(message).content == finalContent) {
+          releaseCatchUp.complete(initialContent);
+        }
+      },
+    );
+    final cubit = buildCubit(
+      relayUrls: ['wss://healthy.example', 'wss://slow.example'],
+      relayConnector: (url) async =>
+          url.contains('slow') ? await connecting.future : healthy,
+      encryptSnapshot:
+          ({
+            required snapshot,
+            required publisherSecretKey,
+            required recipientPublicKey,
+          }) {
+            if (initialSnapshot.isCompleted &&
+                !snapshot.updates.last.finished) {
+              catchUpEncrypting.complete();
+              return releaseCatchUp.future;
+            }
+            return encryptShareSnapshot(
+              snapshot: snapshot,
+              publisherSecretKey: publisherSecretKey,
+              recipientPublicKey: recipientPublicKey,
+            ).then((content) {
+              if (snapshot.updates.last.finished) {
+                finalContent = content;
+              } else {
+                initialContent = content;
+              }
+              return content;
+            });
+          },
+    );
+    addTearDown(cubit.close);
+    await startRecording();
+    final link = (await cubit.start())!;
+    await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+    const deadline = Duration(seconds: 2);
+    await initialSnapshot.future.timeout(deadline);
+    connecting.complete(slow);
+    await catchUpEncrypting.future.timeout(deadline);
+
+    try {
+      publishingAfterCatchUp = true;
+      await recording.score(fixAt(startedAt.add(const Duration(seconds: 12))));
+      await ordinaryUpdate.future.timeout(deadline);
+      await cubit.stop().timeout(deadline);
+      expect(releaseCatchUp.isCompleted, isTrue);
+    } finally {
+      if (!releaseCatchUp.isCompleted) releaseCatchUp.complete(initialContent);
+    }
+    final lastSnapshot = slow.sent
+        .map(Event.deserialize)
+        .lastWhere((event) => event.kind == shareLastKnownKind);
+    final descriptor = ShareLink.parse(link);
+    final snapshot = await decryptShareSnapshot(
+      payload: lastSnapshot.content,
+      recipientSecretKey: deriveShareKeys(
+        shareSecret: descriptor.shareSecret,
+      ).recipientSecretKey,
+      publisherPublicKey: descriptor.publisherPublicKey,
+    );
+    expect(snapshot.updates.last.finished, isTrue);
+  });
+
   test('stopping announces the end, once, and in the snapshot too', () async {
     await startRecording();
     final cubit = buildCubit();
@@ -611,11 +899,21 @@ void main() {
 class _RealHttpOverrides extends HttpOverrides {}
 
 class _FakeRelay implements LiveShareRelay {
-  _FakeRelay({this.throwOnSend = false});
+  _FakeRelay({
+    this.throwOnSend = false,
+    this.onClose,
+    this.onSend,
+    Future<void> Function()? onCancel,
+  }) : _incoming = onCancel == null
+           ? StreamController<String>.broadcast()
+           : StreamController<String>(onCancel: onCancel);
 
-  final _incoming = StreamController<String>.broadcast();
+  final StreamController<String> _incoming;
   final List<String> sent = [];
   final bool throwOnSend;
+  final Future<void> Function()? onClose;
+  final void Function(String)? onSend;
+  int closeCalls = 0;
   bool closed = false;
 
   void addIncoming(String message) => _incoming.add(message);
@@ -625,14 +923,20 @@ class _FakeRelay implements LiveShareRelay {
 
   @override
   void send(String message) {
+    if (closed) throw StateError('relay already closed');
     if (throwOnSend) throw StateError('relay send failed');
     sent.add(message);
+    onSend?.call(message);
   }
 
   @override
   Future<void> close() async {
+    closeCalls++;
     if (closed) return;
     closed = true;
-    await _incoming.close();
+    // A single-subscription fake can be waiting on a separately gated cancel.
+    final streamClosed = _incoming.close();
+    if (_incoming.stream.isBroadcast) await streamClosed;
+    await onClose?.call();
   }
 }
