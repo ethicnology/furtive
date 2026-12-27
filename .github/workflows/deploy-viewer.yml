@@ -12,6 +12,7 @@ on:
       - main
     paths:
       - .github/workflows/deploy-viewer.yml
+      - .fvmrc
       - packages/furtive_share/**
       - site/**
       # Both halves of the build: the packager, and the script that compiles
