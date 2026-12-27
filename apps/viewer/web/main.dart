@@ -742,13 +742,17 @@ class LiveViewer {
   }
 
   void _renderTelemetry() {
+    final hasPosition = _trackState.lastFixAt != null;
     final distance = _trackState.distanceMeters;
     final elapsed = _trackState.elapsed;
     final startedAt = _trackState.startedAt;
-    _distanceElement.textContent = distance < 1000
-        ? '${distance.round()} m'
-        : '${(distance / 1000).toStringAsFixed(2)} km';
-    _durationElement.textContent = _formatActivityDuration(elapsed);
+    // Keep the placeholders until the first accepted position supplies totals.
+    if (hasPosition) {
+      _distanceElement.textContent = distance < 1000
+          ? '${distance.round()} m'
+          : '${(distance / 1000).toStringAsFixed(2)} km';
+      _durationElement.textContent = _formatActivityDuration(elapsed);
+    }
     final pace = formatViewerPace(distanceMeters: distance, elapsed: elapsed);
     _paceElement.textContent = pace == '--:--' ? '—' : pace;
     if (pace != '--:--') _element('pace-unit').removeAttribute('hidden');
@@ -758,7 +762,7 @@ class LiveViewer {
     if (elapsed.inSeconds > 0) _element('speed-unit').removeAttribute('hidden');
     final started = startedAt?.toLocal();
     _startedElement.textContent = started == null
-        ? '--:--'
+        ? '—'
         : '${started.hour.toString().padLeft(2, '0')}:'
               '${started.minute.toString().padLeft(2, '0')}';
 
@@ -776,7 +780,6 @@ class LiveViewer {
       _clock?.cancel();
       _clock = null;
       // A late observer can receive the end flag without a usable position.
-      final hasPosition = _trackState.lastFixAt != null;
       _loading.setAttribute('hidden', '');
       if (hasPosition) {
         _shareEnded.setAttribute('hidden', '');
