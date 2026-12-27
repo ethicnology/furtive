@@ -9,6 +9,7 @@ import android.os.Build
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
@@ -43,12 +44,18 @@ private const val COMPASS_EVENT_CHANNEL = "app.furtive/compass"
 private const val COMPASS_METHOD_CHANNEL = "app.furtive/compass_control"
 
 class MainActivity : FlutterActivity() {
+    private var compassHandler: CompassStreamHandler? = null
+    private var channelMessenger: BinaryMessenger? = null
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        channelMessenger = messenger
         val compass = CompassStreamHandler(this)
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, COMPASS_EVENT_CHANNEL)
+        compassHandler = compass
+        EventChannel(messenger, COMPASS_EVENT_CHANNEL)
             .setStreamHandler(compass)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, COMPASS_METHOD_CHANNEL)
+        MethodChannel(messenger, COMPASS_METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "updatePosition" -> {
@@ -57,6 +64,11 @@ class MainActivity : FlutterActivity() {
                         val altitude = call.argument<Double>("altitude") ?: 0.0
                         if (latitude == null || longitude == null) {
                             result.error("bad_args", "expected latitude/longitude", null)
+                        } else if (
+                            !latitude.isFinite() || !longitude.isFinite() || !altitude.isFinite() ||
+                            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+                        ) {
+                            result.error("bad_args", "coordinates out of range", null)
                         } else {
                             compass.updatePosition(latitude, longitude, altitude)
                             result.success(null)
@@ -65,7 +77,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DIAGNOSTICS_CHANNEL)
+        MethodChannel(messenger, DIAGNOSTICS_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "lastExitReason" -> result.success(lastExitReason())
@@ -74,7 +86,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOCK_SCREEN_CHANNEL)
+        MethodChannel(messenger, LOCK_SCREEN_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "setShowWhenLocked" -> {
@@ -89,6 +101,19 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onDestroy() {
+        compassHandler?.stop()
+        compassHandler = null
+        channelMessenger?.let { messenger ->
+            EventChannel(messenger, COMPASS_EVENT_CHANNEL).setStreamHandler(null)
+            MethodChannel(messenger, COMPASS_METHOD_CHANNEL).setMethodCallHandler(null)
+            MethodChannel(messenger, DIAGNOSTICS_CHANNEL).setMethodCallHandler(null)
+            MethodChannel(messenger, LOCK_SCREEN_CHANNEL).setMethodCallHandler(null)
+        }
+        channelMessenger = null
+        super.onDestroy()
     }
 
     // Activity.setShowWhenLocked(Boolean) is API 27+. The deprecated window
