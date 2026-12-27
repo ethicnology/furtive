@@ -33,6 +33,7 @@ import 'package:logging/logging.dart';
 ///  * the key must never appear in an error or log line.
 void main() {
   const key = 'test-key';
+  const reservedKey = 'prefix&private-tail#plus+percent%';
   const base = 'https://tiles.example.com/styles/v5';
 
   /// Minimal style with the one field the validator insists on.
@@ -201,6 +202,7 @@ void main() {
       const expected = '$defaultBasemapStyleUrlBase/dark/en.json';
       final ds = source(
         style(),
+        apiKey: reservedKey,
         styleUrlBase: ' $defaultBasemapStyleUrlBase/// ',
         requests: requests,
       );
@@ -217,7 +219,7 @@ void main() {
       );
       expect(
         records.map((record) => record.message).join('\n'),
-        isNot(contains(key)),
+        isNot(contains('private-tail')),
       );
     });
 
@@ -263,6 +265,48 @@ void main() {
       final url = await source(style()).getStyleUrl();
       expect(url, contains('key=$key'));
     });
+
+    test('reserved characters stay within the one key query value', () async {
+      final requests = <String>[];
+      final url = await source(
+        style(),
+        apiKey: reservedKey,
+        requests: requests,
+      ).getStyleUrl(userLocaleTag: 'en');
+
+      final uri = Uri.parse(url!);
+      expect(uri.path, '/styles/v5/light/en.json');
+      expect(uri.queryParameters, {'key': reservedKey});
+      expect(uri.hasFragment, isFalse);
+      expect(requests, [url]);
+    });
+
+    test('the style path is appended before any custom base query', () async {
+      final url = await source(
+        style(),
+        apiKey: reservedKey,
+        styleUrlBase: '$base/?variant=a&variant=b/',
+      ).getStyleUrl(userLocaleTag: 'en');
+
+      final uri = Uri.parse(url!);
+      expect(uri.path, '/styles/v5/light/en.json');
+      expect(uri.queryParametersAll, {
+        'variant': ['a', 'b/'],
+        'key': [reservedKey],
+      });
+    });
+
+    test('the default host is keyless even with a custom base path', () async {
+      final requests = <String>[];
+      await source(
+        style(),
+        apiKey: reservedKey,
+        styleUrlBase: '$defaultBasemapStyleUrlBase/v5',
+        requests: requests,
+      ).getStyleUrl(userLocaleTag: 'en');
+
+      expect(requests, ['$defaultBasemapStyleUrlBase/v5/light/en.json']);
+    });
   });
 
   group('an unusable style degrades to the tileless map', () {
@@ -277,6 +321,33 @@ void main() {
               .having((e) => e, 'message', contains('500'))
               .having((e) => e, 'message', isNot(contains(key)))
               .having((e) => e, 'message', contains('key=***')),
+        ),
+      );
+    });
+
+    test('an HTTP error never leaks a reserved-character key suffix', () async {
+      await expectLater(
+        source(style(), status: 500, apiKey: reservedKey).getStyleUrl(),
+        throwsA(
+          isA<String>()
+              .having((e) => e, 'message', contains('500'))
+              .having((e) => e, 'message', contains('key=***'))
+              .having((e) => e, 'message', isNot(contains('private-tail'))),
+        ),
+      );
+    });
+
+    test('malformed JSON reflecting the key does not expose it', () async {
+      await expectLater(
+        source(
+          '<html>invalid: $reservedKey</html>',
+          apiKey: reservedKey,
+        ).getStyleUrl(),
+        throwsA(
+          predicate<Object>(
+            (e) => !e.toString().contains('private-tail'),
+            'no API key suffix in the message',
+          ),
         ),
       );
     });
@@ -357,6 +428,32 @@ void main() {
         expect(records, isNotEmpty);
         expect(records.join('\n'), isNot(contains(key)));
         expect(records.join('\n'), contains('key=***'));
+      },
+    );
+
+    test(
+      'outage logs redact the full key in URLs and exception text',
+      () async {
+        final records = <String>[];
+        final subscription = Logger.root.onRecord.listen(
+          (record) => records.add(record.message),
+        );
+        addTearDown(subscription.cancel);
+        final ds = MapRemoteDataSource(
+          apiKey: reservedKey,
+          styleUrlBase: base,
+          clientFactory: () => MockClient((request) async {
+            throw http.ClientException(
+              'Failed host lookup ($reservedKey)',
+              request.url,
+            );
+          }),
+        );
+
+        await ds.getStyleUrl();
+        expect(records.join('\n'), contains('Failed host lookup'));
+        expect(records.join('\n'), contains('key=***'));
+        expect(records.join('\n'), isNot(contains('private-tail')));
       },
     );
 
