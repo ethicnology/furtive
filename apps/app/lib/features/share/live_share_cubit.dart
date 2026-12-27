@@ -160,7 +160,20 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   String? _trackedStartingActivityId;
   bool _startingActivityEnded = false;
 
-  bool get isConfigured => viewerBase.isNotEmpty && relayUrls.isNotEmpty;
+  late final bool isConfigured = _validateConfiguration();
+
+  bool _validateConfiguration() {
+    try {
+      ShareLink(
+        publisherPublicKey: '0' * 64,
+        shareSecret: Uint8List(32),
+        relays: relayUrls,
+      ).toUri(viewerBase);
+      return true;
+    } on Object {
+      return false;
+    }
+  }
 
   /// Creates a share link, or returns null if the start was cancelled.
   Future<String?> start({String? password}) async {
@@ -170,7 +183,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     }
     if (!isConfigured) {
       throw StateError(
-        'Live sharing is not configured in this build (SHARE_VIEWER_URL).',
+        'Live sharing is not configured in this build '
+        '(SHARE_VIEWER_URL and SHARE_RELAYS).',
       );
     }
 
