@@ -122,11 +122,7 @@
 
     <footer>
       <p>
-        Transparency about this page: the map in <code>/share/</code> loads its
-        basemap tiles from OpenStreetMap, which therefore learns which area a watcher is
-        looking at — never a position, which stays encrypted. The basemap can be
-        turned off in the viewer, and a self-hosted deployment can serve tiles
-        first-party instead. See
+        The map in <code>/share/</code> loads vector tiles from <code>maps.bullbitcoin.com</code>. The tile host sees the visitor's IP address, viewer origin and map area, but not the share link fragment or encrypted track. The basemap can be turned off in the viewer, and a self-hosted deployment can serve tiles first-party instead. See
         <a href="https://github.com/ethicnology/furtive/blob/main/docs/SHARE-TRACKING.md">SHARE-TRACKING.md</a>.
       </p>
     </footer>

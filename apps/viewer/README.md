@@ -12,48 +12,28 @@ From the repository root:
 fvm exec dart run melos run viewer:build
 ```
 
-The static output is written to `build/viewer/`. It includes Leaflet 1.9.4 and
-its images, downloaded from the pinned upstream release and accepted only when
-their SHA-256 hashes match `tool/package_viewer.py`. The application JS and CSS
-use content-hashed filenames. The directory may be reused between builds: the
-packager removes superseded hashed JS and CSS so an artifact contains only the
-files referenced by its current `index.html`.
+The static output in `build/viewer/` includes Leaflet 1.9.4 and its images, downloaded and verified by SHA-256, the digest-pinned Protomaps Leaflet renderer and third-party notices, and the locally hosted Space Grotesk font and OFL license. The application JS and CSS use content-hashed filenames; the packager removes superseded versions when the output directory is reused.
 
 ## Hosting contract
 
 The host must serve:
 
-- dark raster XYZ tiles at `/tiles/{z}/{x}/{y}.png`, the same-origin default;
-  `VIEWER_TILE_URL=… fvm exec dart run melos run viewer:build` retargets the
-  basemap, and the packager then grants that one origin in the CSP;
+- Protomaps-schema Mapbox Vector Tiles (MVT) at `/tiles/{z}/{x}/{y}.mvt` (XYZ), the same-origin default. To use another endpoint, set `VIEWER_TILE_URL` when running `fvm exec dart run melos run viewer:build`. A cross-origin endpoint must use HTTPS and return `Access-Control-Allow-Origin` for the viewer's origin (or `*` for public tiles). The packager adds only that host to `connect-src`, not to `img-src`. Serve protobuf, not PNGs or HTML; for example, use `Content-Type: application/vnd.mapbox-vector-tile`.
 - the viewer over HTTPS so links containing `wss://` relays are not downgraded;
 - `index.html` without long-lived caching and content-hashed static assets with
   compression;
 - a CSP that permits same-origin scripts/styles/images and `wss:` connections,
   while refusing frames, objects, sensors, and referrers.
 
-The fragment contains key material. It must never be moved to a query parameter,
-logged, sent in telemetry, or included in a referrer. Browsers do not send URL
-fragments in HTTP requests.
+**Migrating from raster:** replace the old `.png` source with a compatible vector tile endpoint and rebuild/redeploy the viewer. Packaging rejects raster URLs; renaming PNG files is not a migration. Existing share links still work, and the encrypted track does not depend on the basemap.
 
-The HTML carries a baseline CSP and a `strict-origin` referrer policy. The
-production server must additionally send `frame-ancestors 'none'`,
-`Permissions-Policy`, HSTS and the same CSP as headers; `frame-ancestors` is
-ignored in a meta element.
+The HTML sends `no-referrer`, and tile fetches enforce it too. The tile host still sees the visitor's IP address and viewed tile coordinates; for cross-origin requests it also receives the viewer's CORS `Origin`. It never receives the link fragment or the decrypted positions. Never move the key material in the fragment to a query parameter or send it in logs or telemetry.
 
-`strict-origin` rather than `no-referrer` because the OSM tile policy requires a
-`Referer` from a website and enforces it by serving a blocked tile under HTTP
-200. It discloses the origin only — no path, no fragment, and the fragment is
-never in a `Referer` under any policy. A same-origin or otherwise
-Referer-tolerant basemap can use `no-referrer`; `tool/package_viewer.py` fails
-the build on the combination that does not work.
+The production server must send a CSP with the same directives plus `frame-ancestors 'none'`, as well as `Permissions-Policy` and HSTS. `frame-ancestors` is ignored in a meta element.
 
 The current Pages deployment sends none of them — measured, not assumed, in
 `docs/SHARE-TRACKING.md`. Enforcing HTTPS there yields the redirect but no HSTS
 header, and no `x-frame-options` fallback covers the missing `frame-ancestors`.
-
-The local Python tile proxy used while developing is a spike server, not a
-production deployment component.
 
 ## GitHub Pages deployment
 
@@ -75,20 +55,13 @@ a position to read one — which also rules out routing to the viewer from a
 script at the root.
 
 It runs on pushes to the default branch that touch the viewer, the shared
-package, the site root or the packager, and can be dispatched manually — a
+package, the site root, the packager or the font assets, and can be dispatched manually — a
 `workflow_dispatch` entry only works from the default branch, which is also why
 the paths filter is safe here: forcing a redeployment is a click, not a commit.
 
 It is not a production deployment, and it does not satisfy the contract above:
 
-- Pages cannot proxy tiles, so that build points at the OpenStreetMap standard
-  basemap, `https://tile.openstreetmap.org/{z}/{x}/{y}.png`. Visitors disclose
-  the area they watch to the OSM Foundation. The encrypted route is unaffected.
-  The basemap has to be keyless: a key in a public JS bundle is extracted
-  trivially, and the viewer origin is compiled into every APK, so a lapsed key
-  would strip the map from links already handed out. CARTO was dropped when its
-  basemaps moved behind an API key — see docs/SHARE-TRACKING.md for the
-  measurements and for the alternatives that were rejected.
+- Pages cannot proxy tiles, so that build uses the public, keyless endpoint `https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt`. Its only extra CSP source is `https://maps.bullbitcoin.com` in `connect-src`. The observer can turn off the map without affecting the encrypted route.
 - Pages sends no custom headers, so `frame-ancestors`, `Permissions-Policy` and
   a header-delivered CSP are unavailable; the `meta` CSP in `index.html` is all
   there is, and `frame-ancestors` does not work from a `meta` element.
