@@ -22,10 +22,6 @@ android {
         isCoreLibraryDesugaringEnabled = true
     }
 
-    kotlinOptions {
-        jvmTarget = androidJvmTarget.toString()
-    }
-
     // Only on aarch64 Linux hosts. Flutter injects a dummy CMakeLists whose sole
     // purpose is to make AGP download the NDK (it needs it to strip debug
     // symbols). CMake then runs its compiler sanity check with the NDK's
@@ -81,6 +77,12 @@ android {
             // do not add a key.properties or wire signing in here. See README.
             signingConfig = null
         }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.fromTarget(androidJvmTarget.toString()))
     }
 }
 
