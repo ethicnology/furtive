@@ -215,6 +215,12 @@ melos:
       description: Compile and package the static web viewer.
       run: dart run tool/build_viewer.dart
 
+    viewer:test:
+      description: Test the static viewer packager and the Protomaps adapter.
+      run: >-
+        python3 -B -m unittest tool.test_package_viewer &&
+        node --test apps/viewer/test/basemap_test.cjs
+
     viewer:build:deployed:
       description: Package the viewer against the basemap the deployment ships.
       run: >-
@@ -272,6 +278,7 @@ melos:
         - share:boundary
         - test
         - coverage
+        - viewer:test
         - viewer:build
         - viewer:build:deployed
 

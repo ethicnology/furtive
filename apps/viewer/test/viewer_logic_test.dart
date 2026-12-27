@@ -4,6 +4,67 @@ import 'package:nostr/nostr.dart';
 import 'package:test/test.dart';
 
 void main() {
+  group('viewer clock', () {
+    final start = DateTime.utc(2026);
+    final fix = start.add(const Duration(hours: 1));
+
+    Duration? elapsed(
+      int secondsFromFix, {
+      SharePointStatus status = SharePointStatus.active,
+      bool finished = false,
+      Duration previous = Duration.zero,
+    }) => viewerDisplayedElapsed(
+      now: fix.add(Duration(seconds: secondsFromFix)),
+      startedAt: start,
+      lastFixAt: fix,
+      status: status,
+      finished: finished,
+      previous: previous,
+    );
+
+    test('advances while live or paused and the fix is fresh', () {
+      expect(elapsed(5), const Duration(hours: 1, seconds: 5));
+      expect(
+        elapsed(6, status: SharePointStatus.paused),
+        const Duration(hours: 1, seconds: 6),
+      );
+    });
+
+    test('at 20 seconds stale resets to the actual fix and freezes', () {
+      final estimate = elapsed(19)!;
+      expect(estimate, const Duration(hours: 1, seconds: 19));
+      expect(elapsed(20, previous: estimate), const Duration(hours: 1));
+      expect(elapsed(30, previous: estimate), const Duration(hours: 1));
+    });
+
+    test('signal lost and ended freeze at the actual fix even when fresh', () {
+      final estimate = elapsed(5)!;
+      expect(
+        elapsed(6, status: SharePointStatus.signalLost, previous: estimate),
+        const Duration(hours: 1),
+      );
+      expect(
+        elapsed(6, finished: true, previous: estimate),
+        const Duration(hours: 1),
+      );
+    });
+
+    test('late join shows time since recording start, not page load', () {
+      expect(elapsed(200), const Duration(hours: 1));
+    });
+
+    test(
+      'clock skew never reports a negative age or rewinds a fresh clock',
+      () {
+        final skewedNow = fix.subtract(const Duration(seconds: 2));
+        expect(viewerFixAge(fix, skewedNow), Duration.zero);
+        expect(elapsed(-2), const Duration(hours: 1));
+        final estimate = elapsed(5)!;
+        expect(elapsed(-2, previous: estimate), estimate);
+      },
+    );
+  });
+
   test('normalizes browser and copied fragment forms', () {
     expect(normalizeShareFragment(' #/v1.a.b.c/ '), '#v1.a.b.c');
     expect(normalizeShareFragment('%2Fv1.a.b.c'), '#v1.a.b.c');
