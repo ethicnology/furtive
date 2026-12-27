@@ -27,6 +27,7 @@ function setup() {
     },
     document: { createElement: () => ({ getContext: () => ({}) }) },
     TextDecoder, TextEncoder, AbortController, DOMException,
+    performance: { now: () => now },
     setTimeout: (callback, delay) => {
       timers.set(++nextTimer, { callback, at: now + delay });
       return nextTimer;
@@ -72,14 +73,18 @@ function connect(env = setup(), coords = display) {
   const notices = [];
   const layer = env.context.window.createViewerBasemap(env.map, '/{z}/{x}/{y}.mvt',
     value => notices.push(value));
-  const source = layer.views.get('').tileCache.source;
+  const cache = layer.views.get('').tileCache;
+  const source = cache.source;
+  const canvas = { key: `${coords.x}:${coords.y}:${coords.z}` };
+  const repainted = [];
   let redraws = 0;
   layer.redraw = () => { redraws++; };
-  layer.emit('tileloadstart', { coords });
+  layer.rerenderTile = key => { repainted.push(key); };
+  layer.emit('tileloadstart', { coords, tile: canvas });
   return {
-    ...env, layer, source, notices,
+    ...env, layer, source, cache, notices, canvas, repainted,
     redraws: () => redraws,
-    evict: () => layer.emit('tileunload', { coords }),
+    evict: () => layer.emit('tileunload', { coords, tile: canvas }),
     request: () => source.get(tile, 512),
     fail: async () => {
       const failed = source.get(tile, 512);
@@ -194,7 +199,7 @@ test('replacement tiles keep the notice and bounded exponential backoff', async 
   let redraws = 0;
   env.layer.redraw = () => {
     env.evict();
-    env.layer.emit('tileloadstart', { coords: display });
+    env.layer.emit('tileloadstart', { coords: display, tile: env.canvas });
     redraws++;
   };
   for (const [index, delay] of [2000, 4000, 8000, 16000, 30000, 30000].entries()) {
@@ -210,12 +215,85 @@ test('replacement tiles keep the notice and bounded exponential backoff', async 
 test('shared data remains buffered until its last display tile is evicted', async () => {
   const env = connect();
   const sibling = { ...display, x: display.x + 1 };
-  env.layer.emit('tileloadstart', { coords: sibling });
+  const siblingCanvas = { key: `${sibling.x}:${sibling.y}:${sibling.z}` };
+  env.layer.emit('tileloadstart', { coords: sibling, tile: siblingCanvas });
   await env.fail();
   env.evict();
   assert.deepEqual(env.notices, [true]);
-  env.layer.emit('tileunload', { coords: sibling });
+  env.layer.emit('tileunload', { coords: sibling, tile: siblingCanvas });
   assert.deepEqual(env.notices, [true, false]);
+});
+
+test('coalesces recovery of buffered siblings with a cached tile per failed key', async () => {
+  const env = connect();
+  const next = { ...tile, x: tile.x + 1 };
+  const nextDisplay = { ...display, x: display.x + 2 };
+  const nextCanvas = { key: '4:2:16' };
+  env.layer.emit('tileloadstart', { coords: nextDisplay, tile: nextCanvas });
+  await env.fail();
+  const otherFailure = env.cache.get(next);
+  env.respond({ status: 503 });
+  await assert.rejects(otherFailure, { name: 'AbortError' });
+  env.pan(0); // Both failed canvases are buffered but off-screen.
+  env.layer.emit('tileloadstart', { coords: { ...display, x: 3 }, tile: { key: '3:2:16' } });
+  env.layer.emit('tileloadstart', { coords: { ...display, x: 5 }, tile: { key: '5:2:16' } });
+  const ready = env.cache.get(tile);
+  const otherReady = env.cache.get(next);
+  env.respond();
+  env.respond();
+  await Promise.all([ready, otherReady]);
+  assert.deepEqual(env.repainted, [], 'defer repaints until Protomaps caches the decoded tiles');
+  env.advance(0);
+  assert.deepEqual(env.repainted, [env.canvas.key, nextCanvas.key]);
+  env.advance(30000);
+  assert.equal(env.redraws(), 0);
+  assert.equal(env.repainted.length, 2);
+  assert.equal((await env.cache.get(tile)).get('a').length, 1);
+  assert.equal((await env.cache.get(next)).get('a').length, 1);
+});
+
+test('a successful replacement and a removed layer do not repaint', async () => {
+  const env = connect();
+  env.layer.redraw = () => {
+    env.evict();
+    env.layer.emit('tileloadstart', { coords: display, tile: { key: env.canvas.key } });
+  };
+  await env.fail();
+  env.advance(2000);
+  const ready = env.cache.get(tile);
+  env.respond();
+  await ready;
+  env.advance(0);
+  assert.deepEqual(env.repainted, []);
+
+  const removing = connect();
+  await removing.fail();
+  const recovered = removing.cache.get(tile);
+  removing.respond();
+  await recovered;
+  removing.layer.emit('remove');
+  removing.advance(30000);
+  assert.deepEqual(removing.repainted, []);
+});
+
+test('cancelled retry timers do not consume backoff attempts', async () => {
+  const env = connect();
+  await env.fail();
+  for (let i = 0; i < 4; i++) {
+    env.pan(1024);
+    env.advance(100);
+    env.pan(512);
+    env.advance(100);
+  }
+  env.advance(1899);
+  assert.equal(env.redraws(), 0);
+  env.advance(1);
+  assert.equal(env.redraws(), 1);
+  await env.fail();
+  env.advance(3999);
+  assert.equal(env.redraws(), 1);
+  env.advance(1);
+  assert.equal(env.redraws(), 2);
 });
 
 test('a display tile in a wrapped world keeps its native failure visible', async () => {
