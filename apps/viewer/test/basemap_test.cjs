@@ -1,4 +1,5 @@
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
@@ -6,53 +7,227 @@ const vm = require('node:vm');
 
 const web = path.join(__dirname, '../web');
 const tile = { z: 15, x: 1, y: 1 };
+const display = { z: 16, x: 2, y: 2 };
+// One named v2 layer with one point (MoveTo 1,1), and extent 4096.
+const layerBytes = [10, 1, 97, 18, 7, 24, 1, 34, 3, 9, 2, 2, 40, 128, 32, 120, 2];
+const protobuf = bytes => [26, bytes.length, ...bytes];
+const good = protobuf(layerBytes);
 
 function setup() {
   // Load the real Protomaps build. Only Leaflet/DOM rendering and I/O are stubbed.
-  let respond;
+  const requests = [];
+  const timers = new Map();
+  let now = 0;
+  let nextTimer = 0;
   const context = vm.createContext({
     window: {},
     L: {
-      GridLayer: class { on() {} },
+      GridLayer: EventEmitter,
       setOptions(layer, options) { layer.options = options; },
     },
     document: { createElement: () => ({ getContext: () => ({}) }) },
     TextDecoder, TextEncoder, AbortController, DOMException,
-    setTimeout: () => 1, clearTimeout: () => {},
-    fetch: () => new Promise(resolve => { respond = resolve; }),
+    setTimeout: (callback, delay) => {
+      timers.set(++nextTimer, { callback, at: now + delay });
+      return nextTimer;
+    },
+    clearTimeout: id => timers.delete(id),
+    fetch: () => new Promise(resolve => requests.push(resolve)),
   });
   for (const file of ['vendor/protomaps-leaflet.js', 'basemap.js']) {
     vm.runInContext(fs.readFileSync(path.join(web, file), 'utf8'), context);
   }
-  const map = {
-    on() {},
-    getZoom: () => 16,
-    getPixelBounds: () => ({ min: { x: 512, y: 512 }, max: { x: 768, y: 768 } }),
+  let x = 512;
+  const map = new EventEmitter();
+  map.getZoom = () => 16;
+  map.getPixelBounds = () => ({ min: { x, y: 512 }, max: { x: x + 256, y: 768 } });
+  return {
+    context, map,
+    pan: to => { x = to; map.emit('moveend'); },
+    respond: ({ status = 200, type = 'application/x-protobuf', body = good, length, onRead = () => {} } = {}) => {
+      requests.shift()({
+        ok: status >= 200 && status < 300, status,
+        headers: new Headers({ 'content-type': type, ...(length === undefined ? {} : { 'content-length': length }) }),
+        arrayBuffer: async () => {
+          onRead();
+          return Uint8Array.from(body).buffer;
+        },
+      });
+    },
+    advance: time => {
+      const end = now + time;
+      while (true) {
+        const [id, timer] = [...timers].sort((a, b) => a[1].at - b[1].at)[0] ?? [];
+        if (!timer || timer.at > end) break;
+        now = timer.at;
+        timers.delete(id);
+        timer.callback();
+      }
+      now = end;
+    },
   };
-  return { context, map, respond: response => respond(response) };
 }
 
-test('the pinned renderer decodes tiles and its zoom controllers are released', async () => {
-  const { context, map, respond } = setup();
+function connect(env = setup(), coords = display) {
   const notices = [];
-  const layer = context.window.createViewerBasemap(map, '/{z}/{x}/{y}.mvt',
+  const layer = env.context.window.createViewerBasemap(env.map, '/{z}/{x}/{y}.mvt',
     value => notices.push(value));
   const source = layer.views.get('').tileCache.source;
+  let redraws = 0;
+  layer.redraw = () => { redraws++; };
+  layer.emit('tileloadstart', { coords });
+  return {
+    ...env, layer, source, notices,
+    redraws: () => redraws,
+    evict: () => layer.emit('tileunload', { coords }),
+    request: () => source.get(tile, 512),
+    fail: async () => {
+      const failed = source.get(tile, 512);
+      env.respond({ status: 503 });
+      await assert.rejects(failed, { name: 'AbortError' });
+    },
+  };
+}
 
-  const failed = source.get(tile, 512);
-  assert.equal(source.zoomaborts.length, 1, 'renderer must append synchronously');
-  assert.ok(source.zoomaborts[0].controller instanceof AbortController);
-  respond({ ok: false, status: 503 });
+test('the pinned renderer decodes a non-empty tile and releases its zoom controller', async () => {
+  const env = connect();
+  const ready = env.request();
+  assert.equal(env.source.zoomaborts.length, 1, 'renderer must append synchronously');
+  assert.ok(env.source.zoomaborts[0].controller instanceof AbortController);
+  env.respond();
+  const features = (await ready).get('a');
+  assert.equal(features.length, 1);
+  assert.equal(features[0].geomType, 1);
+  assert.equal(env.source.zoomaborts.length, 0);
+});
+
+test('empty 204 and empty 200 tiles do not depend on Content-Type', async () => {
+  const env = connect();
+  for (const [status, type] of [[204, 'image/png'], [200, 'text/html'], [200, 'image/png']]) {
+    const ready = env.request();
+    env.respond({ status, type, body: [] });
+    assert.equal((await ready).size, 0);
+  }
+  assert.deepEqual(env.notices, []);
+});
+
+test('rejects malformed or mistyped non-empty tiles before painting', async () => {
+  const env = connect();
+  for (const response of [
+    { body: good.slice(0, -1) },
+    { body: [60, 104, 116, 109, 108], type: 'text/html' },
+    { body: [137, 80, 78, 71], type: 'image/png' },
+    { body: protobuf([...layerBytes, 2, 0]) }, // Field number zero, length-delimited.
+    { body: protobuf([...layerBytes, 40, 0]) }, // Explicit zero extent.
+  ]) {
+    const ready = env.request();
+    env.respond(response);
+    await assert.rejects(ready, { name: 'AbortError' });
+  }
+  assert.deepEqual(env.notices, [true]);
+  assert.equal(env.source.zoomaborts.length, 0);
+});
+
+test('checks the declared size before reading and the decoded size before parsing', async () => {
+  const env = connect();
+  let read = false;
+  const declared = env.request();
+  env.respond({ length: 8 * 1024 * 1024 + 1, onRead: () => { read = true; } });
+  await assert.rejects(declared, { name: 'AbortError' });
+  assert.equal(read, false);
+
+  const decoded = env.request();
+  env.respond({ body: new Uint8Array(8 * 1024 * 1024 + 1) });
+  await assert.rejects(decoded, { name: 'AbortError' });
+});
+
+test('hides a failed buffered tile while panned away, then retries on return', async () => {
+  const env = connect();
+  await env.fail();
+  assert.deepEqual(env.notices, [true]);
+  env.pan(1024);
+  env.advance(30000);
+  assert.equal(env.redraws(), 0);
+  assert.deepEqual(env.notices, [true, false]);
+  env.pan(512);
+  assert.deepEqual(env.notices, [true, false, true]);
+  env.advance(30000);
+  assert.equal(env.redraws(), 1);
+  const ready = env.request();
+  env.respond();
+  await ready;
+  assert.deepEqual(env.notices, [true, false, true, false]);
+});
+
+test('retains an off-screen failure only while its display tile remains buffered', async () => {
+  const env = connect();
+  const failed = env.request();
+  env.pan(1024);
+  env.respond({ status: 503 });
   await assert.rejects(failed, { name: 'AbortError' });
-  assert.equal(source.zoomaborts.length, 0);
-  assert.deepEqual(notices, [true]);
+  env.advance(30000);
+  assert.deepEqual(env.notices, []);
+  assert.equal(env.redraws(), 0);
+  env.pan(512);
+  assert.deepEqual(env.notices, [true]);
+  env.evict();
+  env.advance(30000);
+  assert.deepEqual(env.notices, [true, false]);
+  assert.equal(env.redraws(), 0);
+});
 
-  const ready = source.get(tile, 512);
-  respond({ ok: true, status: 204, headers: new Headers(),
-    arrayBuffer: async () => new ArrayBuffer(0) });
-  assert.equal((await ready).size, 0);
-  assert.equal(source.zoomaborts.length, 0);
-  assert.deepEqual(notices, [true, false]);
+test('a stale failure after eviction never schedules a redraw', async () => {
+  const env = connect();
+  const failed = env.request();
+  env.pan(1024);
+  env.evict();
+  env.respond({ status: 503 });
+  await assert.rejects(failed, { name: 'AbortError' });
+  env.pan(512);
+  env.advance(30000);
+  assert.deepEqual(env.notices, []);
+  assert.equal(env.redraws(), 0);
+});
+
+test('replacement tiles keep the notice and bounded exponential backoff', async () => {
+  const env = connect();
+  let redraws = 0;
+  env.layer.redraw = () => {
+    env.evict();
+    env.layer.emit('tileloadstart', { coords: display });
+    redraws++;
+  };
+  for (const [index, delay] of [2000, 4000, 8000, 16000, 30000, 30000].entries()) {
+    await env.fail();
+    env.advance(delay - 1);
+    assert.equal(redraws, index);
+    env.advance(1);
+    assert.equal(redraws, index + 1);
+    assert.deepEqual(env.notices, [true]);
+  }
+});
+
+test('shared data remains buffered until its last display tile is evicted', async () => {
+  const env = connect();
+  const sibling = { ...display, x: display.x + 1 };
+  env.layer.emit('tileloadstart', { coords: sibling });
+  await env.fail();
+  env.evict();
+  assert.deepEqual(env.notices, [true]);
+  env.layer.emit('tileunload', { coords: sibling });
+  assert.deepEqual(env.notices, [true, false]);
+});
+
+test('a display tile in a wrapped world keeps its native failure visible', async () => {
+  const wrapped = 2 ** display.z;
+  const env = connect(setup(), { ...display, x: display.x - wrapped });
+  env.pan(512 - wrapped * 256);
+  await env.fail();
+  assert.deepEqual(env.notices, [true]);
+  env.advance(1999);
+  assert.equal(env.redraws(), 0);
+  env.advance(1);
+  assert.equal(env.redraws(), 1);
 });
 
 test('an incompatible tile source fails at construction', () => {

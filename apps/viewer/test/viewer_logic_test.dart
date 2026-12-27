@@ -278,6 +278,7 @@ void main() {
       );
 
       expect(state.add(ended, now: now), ViewerUpdateResult.tooOld);
+      expect(state.points, isEmpty);
       expect(
         state.finished,
         isTrue,
