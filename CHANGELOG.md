@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [1.5.0] - 2026-12-26
 
 ### Added
-- **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Every default build can be reproduced without a `PROTOMAPS_KEY`.
+- **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Default builds no longer require a `PROTOMAPS_KEY`.
 
 ### Changed
 - **Older keyless builds were tileless; this one isn't by default.** With `mapTilesEnabled` on by default, the app requests the areas of the map you view from `maps.bullbitcoin.com`. Switch off “Map tiles” in Settings → Preferences to make zero tile requests.
@@ -18,10 +18,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
+- **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
 - **The browser viewer can start without a map.** Switch the viewer to “Map off” before the first fix and it still draws the encrypted track as soon as its data arrives.
 
 ### Security
-- **Android only shows Furtive over the lock screen during a recording.** The `showOnLockScreen` preference still applies when the recording is paused, but past routes, exports and settings stay behind the lock screen when idle.
+- **Android only shows Furtive over the lock screen during a recording.** The `showOnLockScreen` preference still applies when the recording is paused, but past routes, exports and settings stay behind the lock screen when idle. If reading the recording status or preference fails, Furtive asks Android to hide it again.
+- **Custom basemap keys are encoded in style URLs and redacted from style validation errors.**
 - **Live Share and its viewer bound untrusted input and retry delays.** Raw URL fragments and relay rejection messages have size limits; WebSocket connection timeouts and relay reconnect backoffs are bounded.
 - **iOS backups exclude whole directories.** The app marks `Documents` and `Library/Application Support` as excluded at their roots rather than excluding individual files. This covers SQLite databases and their journals and sidecars, logs and offline map areas. Failures to apply the exclusion are logged.
 - **Deleting an activity clears freed SQLite data.** The activity database enables `PRAGMA secure_delete = ON` on each connection to zero freed B-tree pages instead of leaving the old data in them.
