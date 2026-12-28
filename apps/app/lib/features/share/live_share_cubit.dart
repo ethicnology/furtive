@@ -587,17 +587,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       ..processedPointCount = activity.points.isEmpty
           ? 0
           : activity.points.length - 1;
-    final resumedAt = recording.lastResumedAt;
-    final pauseStartedAt = recording.lastCompletedPauseStartedAt;
     for (final point in activity.points.reversed) {
-      final fixTime = point.position.time ?? point.time;
-      final takenDuringLastPause =
-          resumedAt != null &&
-          pauseStartedAt != null &&
-          !fixTime.isBefore(pauseStartedAt) &&
-          fixTime.isBefore(resumedAt);
-      if (point.status == ActivityPointStatusEntity.active &&
-          !takenDuringLastPause) {
+      if (point.status == ActivityPointStatusEntity.active) {
         session.lastActivePoint = point;
         break;
       }
@@ -650,13 +641,6 @@ class LiveShareCubit extends Cubit<LiveShareState> {
           session.publishNextActive = true;
           continue;
         }
-        final resumeTime = recording.lastResumedAt;
-        if (resumeTime != null &&
-            (point.position.time ?? point.time).isBefore(resumeTime)) {
-          // Delayed fixes can reach the recorder after resume. A live
-          // signal-loss boundary retains its source fix's timestamp.
-          continue;
-        }
         final isActive = point.status == ActivityPointStatusEntity.active;
         if (isActive &&
             (!recording.isPaused || session.pauseHeartbeat == null)) {
@@ -664,11 +648,23 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         }
         if (recording.isPaused) continue;
 
+        final resumedAt = recording.lastResumedAt;
+        final lastLiveAt = session.lastLiveAt;
+        // The recorder, not the publisher, classifies late fixes. A fix the
+        // recorder accepts with a skewed GPS clock must not sort behind the
+        // resume marker or remain throttled until the GPS clock catches up.
+        final sampleTime =
+            isActive &&
+                resumedAt != null &&
+                (point.time.isBefore(resumedAt) ||
+                    (lastLiveAt != null && point.time.isBefore(lastLiveAt)))
+            ? _transitionTime(session)
+            : point.time;
         final status = _shareStatus(point.status);
         final statusChanged = status != session.lastPublishedStatus;
-        final sinceLast = session.lastLiveAt == null
+        final sinceLast = lastLiveAt == null
             ? null
-            : point.time.difference(session.lastLiveAt!);
+            : sampleTime.difference(lastLiveAt);
         if (!(isActive && session.publishNextActive) &&
             !statusChanged &&
             sinceLast != null &&
@@ -679,7 +675,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         final partial = activity.copyWith(
           points: activity.points.take(index + 1).toList(growable: false),
         );
-        _publishPoint(session, partial, point, status, point.time);
+        _publishPoint(session, partial, point, status, sampleTime);
       }
     }
 
@@ -718,7 +714,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         activity,
         anchor,
         SharePointStatus.active,
-        _transitionTime(session),
+        recording.lastResumedAt ?? _transitionTime(session),
       );
     }
   }

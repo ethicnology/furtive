@@ -10,7 +10,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:activities/testing.dart';
 import 'package:activities/activities.dart';
 import 'package:location/location.dart';
+import 'package:geo/geo.dart';
 import 'package:furtive/features/share/live_share_cubit.dart';
+import 'package:furtive/features/activities/export_activity_to_gpx_use_case.dart';
 import 'package:furtive_share/furtive_share.dart';
 import 'package:nostr/nostr.dart';
 
@@ -26,6 +28,7 @@ void main() {
   late LocalDatabase db;
   late FixedClock clock;
   late FakeLocationRepository location;
+  late ActivityRepository repository;
   late RecordingSession recording;
   late _FakeRelay relay;
   late int relayConnections;
@@ -35,7 +38,7 @@ void main() {
     db = inMemoryDatabase();
     clock = FixedClock(startedAt);
     location = FakeLocationRepository(currentLocation: fixAt(startedAt));
-    final repository = ActivityRepository(
+    repository = ActivityRepository(
       local: ActivityLocalDataSource(db: db, clock: clock),
       clock: clock,
     );
@@ -64,6 +67,7 @@ void main() {
 
   LiveShareCubit buildCubit({
     RecordingSession? recordingSource,
+    Clock? publishingClock,
     String viewerBase = 'http://localhost:8080',
     List<String> relayUrls = const ['wss://relay.example'],
     LiveShareRelayConnector? relayConnector,
@@ -78,7 +82,7 @@ void main() {
           relayConnections++;
           return relay;
         },
-    clock: clock,
+    clock: publishingClock ?? clock,
     random: Random(7),
     publishFlushTimeout: publishFlushTimeout,
     encryptUpdate: encryptUpdate,
@@ -143,6 +147,214 @@ void main() {
     }
     return packets;
   }
+
+  test(
+    'real paused fixes survive two pauses and restoration without ever leaving the phone',
+    () async {
+      await startRecording();
+      final id = recording.state.activity!.id;
+      DateTime at(int seconds) => startedAt.add(Duration(seconds: seconds));
+      Future<void> score(int receipt, int capture, double latitude) {
+        clock.set(at(receipt));
+        return recording.score(fixAt(at(capture), latitude: latitude));
+      }
+
+      await score(1, 1, 45);
+      await score(6, 6, 45.001);
+      clock.set(at(10));
+      await recording.pause();
+      clock.set(at(20));
+      await recording.pause();
+      await score(22, 12, 60);
+      clock.set(at(23));
+      await recording.pause();
+      await score(24, 24, 61);
+
+      await recording.close();
+      recording = RecordingSession(
+        activities: repository,
+        score: ScoreActivityUseCase(activities: repository, clock: clock),
+        ensureBackgroundTracking: EnsureBackgroundTrackingUseCase(
+          location: location,
+        ),
+        clock: clock,
+      );
+      await recording.resumeOngoing();
+      expect(recording.state.isPaused, isTrue);
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      final link = (await cubit.start())!;
+      await Future<void>.delayed(Duration.zero);
+      clock.set(at(31));
+      await recording.pause();
+      await score(32, 30, 62);
+      await score(34, 34, 45.002);
+      await score(38, 38, 45.003);
+      await recording.stop();
+      await Future<void>.delayed(Duration.zero);
+      await cubit.stop();
+
+      final packets = await decryptEveryEvent(link, [relay]);
+      expect(packets.map((p) => p.kind).toSet(), {
+        shareLiveKind,
+        shareLastKnownKind,
+      });
+      expect(packets[packets.length - 2].updates.single.finished, isTrue);
+      expect(packets.last.updates.last.finished, isTrue);
+      expect(
+        packets.expand((p) => p.updates).map((u) => u.position.latitude),
+        everyElement(lessThan(46)),
+      );
+      expect(packets.first.updates.last.position.latitude, 45.001);
+      final persisted = await repository.fetchSingle(id);
+      expect(
+        persisted.points
+            .where((p) => p.position.latitude >= 60)
+            .map((p) => p.status),
+        [for (var i = 0; i < 3; i++) ActivityPointStatusEntity.paused],
+      );
+      expect(persisted.activeDistanceMeters, closeTo(222.4, 1));
+      expect(persisted.activeDuration, const Duration(seconds: 9));
+      final gpx = ExportActivityToGpxUseCase(
+        activities: repository,
+      ).generateGpx(persisted);
+      expect(
+        RegExp(
+          r'<trkpt lat="([^"]+)"',
+        ).allMatches(gpx).map((match) => double.parse(match.group(1)!)),
+        [45, 45.001, 45.002, 45.003],
+      );
+    },
+  );
+
+  test(
+    'real skewed GPS fixes can publish at the end of the resume window',
+    () async {
+      await startRecording();
+      final id = recording.state.activity!.id;
+      await recording.score(
+        fixAt(startedAt.subtract(const Duration(minutes: 5))),
+      );
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      final link = (await cubit.start())!;
+      clock.advance(const Duration(seconds: 10));
+      await recording.pause();
+      clock.advance(const Duration(seconds: 10));
+      await recording.pause();
+      final resumedAt = clock.nowUtc();
+
+      clock.advance(const Duration(seconds: 29));
+      await recording.score(
+        fixAt(
+          clock.nowUtc().subtract(const Duration(minutes: 5)),
+          latitude: 60,
+        ),
+      );
+      clock.advance(const Duration(seconds: 1));
+      await recording.score(
+        fixAt(
+          clock.nowUtc().subtract(const Duration(minutes: 5)),
+          latitude: 48.86,
+        ),
+      );
+      final firstActiveAt = clock.nowUtc();
+      // Still works when the skewed GPS time finally crosses the resume time.
+      for (var seconds = 40; seconds <= 310; seconds += 10) {
+        clock.set(resumedAt.add(Duration(seconds: seconds)));
+        await recording.score(
+          fixAt(
+            clock.nowUtc().subtract(const Duration(minutes: 5)),
+            latitude: seconds == 310 ? 48.87 : 48.86,
+          ),
+        );
+      }
+      await cubit.stop();
+
+      final packets = await decryptEveryEvent(link, [relay]);
+      expect(
+        packets.expand((p) => p.updates).map((u) => u.position.latitude),
+        isNot(contains(60.0)),
+      );
+      final finalFix = packets.last.updates.last;
+      expect(finalFix.position.latitude, 48.87);
+      expect(
+        packets
+            .expand((p) => p.updates)
+            .any(
+              (u) =>
+                  u.position.latitude == 48.86 &&
+                  u.position.time == firstActiveAt,
+            ),
+        isTrue,
+      );
+      final recorded = (await repository.fetchSingle(
+        id,
+      )).points.map((p) => p.status).toList();
+      expect(recorded.take(3), [
+        ActivityPointStatusEntity.active,
+        ActivityPointStatusEntity.paused,
+        ActivityPointStatusEntity.active,
+      ]);
+      expect(recorded.skip(3), everyElement(ActivityPointStatusEntity.active));
+    },
+  );
+
+  test(
+    'real untimestamped fixes are ambiguous only just after resume',
+    () async {
+      await startRecording();
+      final id = recording.state.activity!.id;
+      await recording.pause();
+      clock.advance(const Duration(seconds: 10));
+      await recording.pause();
+      clock.advance(const Duration(seconds: 1));
+      await recording.score(
+        PositionEntity(latitude: 48.85, longitude: 2.35, elevation: 0),
+      );
+      clock.advance(const Duration(seconds: 1));
+      await recording.score(
+        PositionEntity(latitude: 48.86, longitude: 2.35, elevation: 0),
+      );
+      expect((await repository.fetchSingle(id)).points.map((p) => p.status), [
+        ActivityPointStatusEntity.paused,
+        ActivityPointStatusEntity.active,
+      ]);
+    },
+  );
+
+  test(
+    'real resume anchor uses the resume instant rather than publication time',
+    () async {
+      await startRecording();
+      await recording.score(fixAt(startedAt));
+      final publisherClock = FixedClock(startedAt);
+      final cubit = buildCubit(publishingClock: publisherClock);
+      addTearDown(cubit.close);
+      final link = (await cubit.start())!;
+      clock.advance(const Duration(seconds: 10));
+      publisherClock.set(clock.nowUtc());
+      await recording.pause();
+      await Future<void>.delayed(Duration.zero);
+      clock.advance(const Duration(seconds: 10));
+      final resumedAt = clock.nowUtc();
+      publisherClock.set(resumedAt.add(const Duration(seconds: 5)));
+      await recording.pause();
+      clock.advance(const Duration(seconds: 1));
+      await recording.score(fixAt(clock.nowUtc(), latitude: 48.86));
+      await cubit.stop();
+      final live = (await decryptEveryEvent(link, [relay]))
+          .where((p) => p.kind == shareLiveKind)
+          .map((p) => p.updates.single)
+          .toList();
+      expect(live[live.length - 3].position.time, resumedAt);
+      expect(
+        live[live.length - 2].position.time,
+        resumedAt.add(const Duration(seconds: 1)),
+      );
+      expect(live[live.length - 2].position.latitude, 48.86);
+    },
+  );
 
   group('paused share privacy', () {
     const active = ActivityPointStatusEntity.active;
@@ -333,19 +545,14 @@ void main() {
             }
             clock.advance(const Duration(seconds: 6));
             // Resume and append a previously buffered paused fix and the first
-            // active fix in one recording state. A delayed fix reached the
-            // recorder after resume but predates the actual resume time.
+            // active fix in one recording state.
             recording.show(
               RecordingState(
                 activity: track([
                   ...saved,
                   point(const Duration(seconds: 3), 61, paused),
-                  point(const Duration(milliseconds: 3500), 62, active),
                   point(const Duration(seconds: 5), 49, active),
                 ]),
-                lastCompletedPauseStartedAt: startedAt.add(
-                  const Duration(seconds: 2),
-                ),
                 lastResumedAt: startedAt.add(const Duration(seconds: 4)),
               ),
             );
@@ -371,47 +578,6 @@ void main() {
         );
       }
     }
-
-    testWidgets('a previously delayed fix cannot become the frozen anchor', (
-      tester,
-    ) async {
-      final recording = _ManualRecording();
-      final cubit = buildCubit(recordingSource: recording);
-      addTearDown(recording.close);
-      addTearDown(cubit.close);
-      clock.advance(const Duration(seconds: 6));
-      recording.show(
-        RecordingState(
-          activity: track([
-            point(Duration.zero, 44, active),
-            point(const Duration(seconds: 2), 60, paused),
-            point(const Duration(seconds: 3), 62, active),
-          ]),
-          isPaused: true,
-          lastCompletedPauseStartedAt: startedAt.add(
-            const Duration(seconds: 1),
-          ),
-          lastResumedAt: startedAt.add(const Duration(seconds: 4)),
-        ),
-      );
-      final link = (await cubit.start())!;
-      await tester.pump();
-      await cubit.stop();
-      final packets = await decryptEveryEvent(link, [relay]);
-      expect(
-        packets.map((packet) => packet.kind).toSet(),
-        containsAll([shareLiveKind, shareLastKnownKind]),
-      );
-      final updates = packets.expand((packet) => packet.updates);
-      noPausedCoordinates(updates);
-      expect(updates.every((update) => update.position.latitude == 44), isTrue);
-      expect(
-        updates.every(
-          (update) => update.position.status == SharePointStatus.paused,
-        ),
-        isTrue,
-      );
-    });
 
     testWidgets(
       'a whole pause batched between active emissions does not leak',

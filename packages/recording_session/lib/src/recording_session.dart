@@ -21,6 +21,9 @@ import 'recording_state.dart';
 /// kill is the subtlest logic in the application. Read its comments before
 /// changing it.
 class RecordingSession {
+  static const _delayedFixAfterResume = Duration(seconds: 30);
+  static const _untimedFixAfterResume = Duration(seconds: 2);
+
   RecordingSession({
     ActivityRepository? activities,
     ScoreActivityUseCase? score,
@@ -136,8 +139,13 @@ class RecordingSession {
   }) => _initialise(() => _onStart(activityType));
 
   /// Records a fix, if it is worth recording. See [_onScoreFix].
-  Future<void> score(PositionEntity position) =>
-      _mutate(() => _onScoreFix(position));
+  Future<void> score(PositionEntity position) {
+    final receivedAt = _clock.nowUtc();
+    final receivedWhilePaused = _state.isPaused;
+    return _mutate(
+      () => _onScoreFix(position, receivedAt, receivedWhilePaused),
+    );
+  }
 
   /// Pauses a running recording, or resumes a paused one.
   Future<void> pause() => _mutate(_onPause);
@@ -294,12 +302,35 @@ class RecordingSession {
     }
   }
 
-  Future<void> _onScoreFix(PositionEntity position) async {
+  bool _capturedBeforeResume(PositionEntity position, DateTime receivedAt) {
+    final resumedAt = _state.lastResumedAt;
+    if (resumedAt == null) return false;
+    final sinceResume = receivedAt.difference(resumedAt);
+    // Compare receipt and resume in the same time source. A skewed GPS clock
+    // is not a reason to keep classifying the live trace as paused.
+    if (sinceResume.isNegative || sinceResume >= _delayedFixAfterResume) {
+      return false;
+    }
+    final capturedAt = position.time;
+    if (capturedAt == null || capturedAt.isAfter(receivedAt)) {
+      return sinceResume < _untimedFixAfterResume;
+    }
+    return capturedAt.isBefore(resumedAt);
+  }
+
+  Future<void> _onScoreFix(
+    PositionEntity position,
+    DateTime receivedAt,
+    bool receivedWhilePaused,
+  ) async {
     // A stop can be processed between the fix arriving and this handler running,
     // nulling _state.activity. Return rather than throwing.
     final activity = _state.activity;
     if (activity == null) return;
-    final status = _state.isPaused
+    final status =
+        _state.isPaused ||
+            receivedWhilePaused ||
+            _capturedBeforeResume(position, receivedAt)
         ? ActivityPointStatusEntity.paused
         : ActivityPointStatusEntity.active;
 
@@ -402,7 +433,6 @@ class RecordingSession {
 
     final wasPaused = _state.isPaused;
     final now = _clock.nowUtc();
-    final previousPause = _pauseStartedAt;
     final completedPauses =
         _completedPauses +
         (wasPaused && _pauseStartedAt != null
@@ -438,9 +468,6 @@ class RecordingSession {
     _emit(
       _state.copyWith(
         isPaused: !wasPaused,
-        lastCompletedPauseStartedAt: wasPaused
-            ? previousPause
-            : _state.lastCompletedPauseStartedAt,
         lastResumedAt: wasPaused ? now : _state.lastResumedAt,
         elapsedTime: elapsed.isNegative ? Duration.zero : elapsed,
       ),
@@ -469,7 +496,6 @@ class RecordingSession {
           activity: null,
           elapsedTime: Duration.zero,
           isPaused: false,
-          lastCompletedPauseStartedAt: null,
           lastResumedAt: null,
         ),
       );

@@ -229,10 +229,6 @@ void main() {
       verify: (bloc) {
         expect(bloc.state.isPaused, isFalse);
         expect(
-          bloc.state.lastCompletedPauseStartedAt,
-          start.add(const Duration(minutes: 5)),
-        );
-        expect(
           bloc.state.lastResumedAt,
           start.add(const Duration(minutes: 35)),
         );
