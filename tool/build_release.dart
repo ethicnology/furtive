@@ -14,10 +14,10 @@ import 'dart:io';
 ///   SOURCE_DATE_EPOCH    pinned timestamp; defaults to the source commit so
 ///                        Gradle, AGP and the Kotlin compiler emit
 ///                        deterministic timestamps
-///   PROTOMAPS_KEY, PROTOMAPS_URL, SHARE_VIEWER_URL, SHARE_RELAYS
-///                        forwarded as --dart-define only when non-empty, so
-///                        an unset secret produces the FOSS build rather than
-///                        an empty define
+///   PROTOMAPS_URL        custom style base, or "none" for a tileless build
+///   PROTOMAPS_KEY        optional key, forwarded only for a custom style base
+///   SHARE_VIEWER_URL, SHARE_RELAYS
+///                        forwarded as --dart-define only when non-blank
 Future<void> main(List<String> args) async {
   final dryRun = args.contains('--dry-run');
   final environment = Platform.environment;
@@ -40,20 +40,35 @@ Future<void> main(List<String> args) async {
   final gradle = _gradleProperties();
   final epoch = _value(environment['SOURCE_DATE_EPOCH']) ?? _sourceDateEpoch();
 
-  final defines = <String>[
-    for (final name in const [
+  // Match the basemap runtime and Makefile. The SDK-only release tool cannot
+  // import the Flutter basemap package for its default style URL constant.
+  final styleBase = _value(
+    environment['PROTOMAPS_URL'],
+  )?.replaceFirst(RegExp(r'/+$'), '');
+  final customStyle =
+      styleBase != null &&
+      styleBase.isNotEmpty &&
+      styleBase.toLowerCase() != 'none' &&
+      styleBase != 'https://maps.bullbitcoin.com/styles';
+  final defineNames = <String>[
+    if (customStyle && _value(environment['PROTOMAPS_KEY']) != null)
       'PROTOMAPS_KEY',
+    for (final name in const [
       'PROTOMAPS_URL',
       'SHARE_VIEWER_URL',
       'SHARE_RELAYS',
     ])
-      if (_value(environment[name]) case final value?)
-        '--dart-define=$name=$value',
+      if (_value(environment[name]) != null) name,
   ];
 
-  final build = format == 'aab'
-      ? 'fvm flutter build appbundle --$mode'
-      : 'fvm flutter build apk --$mode';
+  // Keep values in the environment, not on the container engine's command
+  // line. Expand them only as quoted arguments inside the container, using
+  // the allowlisted variable names above.
+  final buildScript = [
+    r'exec fvm flutter build "$1" "$2"',
+    for (final name in defineNames) '"--dart-define=$name=\$$name"',
+  ].join(' ');
+
   final containerOutput = format == 'aab'
       ? '/app/apps/app/build/app/outputs/bundle/$mode/app-$mode.aab'
       : '/app/apps/app/build/app/outputs/flutter-apk/app-$mode.apk';
@@ -99,20 +114,28 @@ Future<void> main(List<String> args) async {
       'nofile=65536:65536',
       '-e',
       'SOURCE_DATE_EPOCH=$epoch',
+      for (final name in defineNames) ...['-e', name],
+      '-w',
+      '/app/apps/app',
       'furtive-app',
       'bash',
       '-c',
-      'cd /app/apps/app && $build ${defines.join(' ')}'.trimRight(),
+      buildScript,
+      '--',
+      format == 'aab' ? 'appbundle' : 'apk',
+      '--$mode',
     ],
     [container, 'cp', 'furtive-build:$containerOutput', hostOutput],
   ];
 
   if (dryRun) {
-    stdout.writeln('$container rm -f furtive-build  # ignoring failure');
+    stdout.writeln(
+      '${_quote(container)} rm -f furtive-build  # ignoring failure',
+    );
     for (final step in steps) {
       stdout.writeln(step.map(_quote).join(' '));
     }
-    stdout.writeln('$container rm furtive-build');
+    stdout.writeln('${_quote(container)} rm furtive-build');
     stdout.writeln('sha256 $hostOutput');
     return;
   }
@@ -157,8 +180,13 @@ String? _value(String? raw) {
   return (trimmed == null || trimmed.isEmpty) ? null : trimmed;
 }
 
-String _quote(String argument) =>
-    argument.contains(' ') ? "'$argument'" : argument;
+String _quote(String argument) {
+  if (argument.isNotEmpty &&
+      !RegExp(r'[^a-zA-Z0-9_@%+=:,./-]').hasMatch(argument)) {
+    return argument;
+  }
+  return "'${argument.replaceAll("'", r"'\''")}'";
+}
 
 String _flutterVersion() {
   final source = File('.fvmrc').readAsStringSync();

@@ -57,6 +57,7 @@ class CompassStreamHandler(private val activity: Activity) :
         sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
 
     private var sink: EventChannel.EventSink? = null
+    private var listening = false
 
     private val rotationMatrix = FloatArray(9)
     private val remapped = FloatArray(9)
@@ -82,7 +83,7 @@ class CompassStreamHandler(private val activity: Activity) :
             events?.success(null)
             return
         }
-        sensorManager.registerListener(
+        listening = sensorManager.registerListener(
             this,
             rotationSensor,
             // ~60 ms. A map redraws far slower than SENSOR_DELAY_GAME/FASTEST,
@@ -91,12 +92,17 @@ class CompassStreamHandler(private val activity: Activity) :
         )
     }
 
-    override fun onCancel(arguments: Any?) {
-        // Unregistering matters: a rotation-vector listener left running keeps
-        // the sensor hub awake for a recording that can last hours.
-        sensorManager?.unregisterListener(this)
+    override fun onCancel(arguments: Any?) = stop()
+
+    fun stop() {
         sink = null
         lastEmitted = null
+        // Unregistering matters: a rotation-vector listener left running keeps
+        // the sensor hub awake for a recording that can last hours.
+        if (listening) {
+            sensorManager?.unregisterListener(this)
+            listening = false
+        }
     }
 
     /** Position used to derive the magnetic declination. */

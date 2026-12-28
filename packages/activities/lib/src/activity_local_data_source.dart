@@ -459,9 +459,8 @@ class ActivityLocalDataSource {
   }
 
   Future<void> delete(String activityId) async {
-    // Wrap both deletes in a transaction so a crash or stream-close between
-    // them can't leave orphan activity_points rows pointing at a missing
-    // activity. SQLite-level cascade isn't declared on the FK either.
+    // The foreign key cascades when SQLite deletes the activity. Keep the
+    // explicit child and parent deletes in one transaction for atomicity.
     await db.transaction(() async {
       final activity = await (db.select(
         db.activities,

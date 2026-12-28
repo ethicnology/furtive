@@ -13,3 +13,16 @@ apps/app/android/app/build/
 **/.DS_Store
 *.apk
 *.aab
+
+# Keep local credentials and signing material out of the build context.
+**/.env
+**/.env.*
+**/*.env
+**/*.jks
+**/*.keystore
+**/*.p12
+**/*.pfx
+**/*.pem
+**/*.key
+**/key.properties
+**/.devcontainer

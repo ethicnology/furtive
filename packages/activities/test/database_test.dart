@@ -1,3 +1,6 @@
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:activities/testing.dart';
@@ -6,6 +9,65 @@ import 'package:sqlite3/sqlite3.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test(
+    'secure_delete scrubs cascaded coordinates from the SQLite file',
+    () async {
+      final tmp = await Directory.systemTemp.createTemp(
+        'furtive_secure_delete',
+      );
+      addTearDown(() => tmp.delete(recursive: true));
+      final file = File('${tmp.path}/activities.sqlite');
+      final raw = sqlite3.open(file.path)
+        ..execute('PRAGMA secure_delete = OFF');
+      final db = LocalDatabase.forTesting(NativeDatabase.opened(raw));
+      addTearDown(db.close);
+      final setting = await db.customSelect('PRAGMA secure_delete').getSingle();
+
+      final t = DateTime.utc(2026, 1, 1, 12);
+      const latitude = 48.123456789123;
+      const longitude = -2.987654321987;
+      await ActivityLocalDataSource(db: db).store(
+        ActivityModel(
+          id: 'gps',
+          name: 'Track',
+          description: '',
+          createdAt: t,
+          startedAt: t,
+          stoppedAt: t,
+          points: [
+            ActivityPointModel(
+              latitude: latitude,
+              longitude: longitude,
+              elevation: 0,
+              time: t,
+              status: ActivityPointsStatusColumn.active,
+            ),
+          ],
+        ),
+      );
+
+      // SQLite encodes non-integral REAL values as big-endian binary64.
+      String coordinateBytes(double value) => String.fromCharCodes(
+        (ByteData(8)..setFloat64(0, value, Endian.big)).buffer.asUint8List(),
+      );
+      Future<String> readDatabaseBytes() async =>
+          String.fromCharCodes(await file.readAsBytes());
+
+      final beforeDelete = await readDatabaseBytes();
+      expect(beforeDelete.contains(coordinateBytes(latitude)), isTrue);
+      expect(beforeDelete.contains(coordinateBytes(longitude)), isTrue);
+
+      // Delete the parent directly to exercise the FK cascade as well.
+      await db.delete(db.activities).go();
+      expect(await db.select(db.activities).get(), isEmpty);
+      expect(await db.select(db.activityPoints).get(), isEmpty);
+      final afterDelete = await readDatabaseBytes();
+      expect(afterDelete.contains(coordinateBytes(latitude)), isFalse);
+      expect(afterDelete.contains(coordinateBytes(longitude)), isFalse);
+      expect(setting.read<int>('secure_delete'), 1);
+    },
+  );
 
   group('v9 recording checkpoint migration', () {
     Database legacyDatabase() {

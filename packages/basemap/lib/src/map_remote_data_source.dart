@@ -5,21 +5,71 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:preferences/preferences.dart';
 
+const defaultBasemapStyleUrlBase = 'https://maps.bullbitcoin.com/styles';
+
 // Build-time configuration, injected via --dart-define rather than shipped as
 // a .env asset. Configuration, not confidentiality: a --dart-define becomes a
 // compile-time constant inside libapp.so, and `strings` recovers it from any
 // published APK. A tile key the client must present to the provider cannot be
-// secret in the first place — restrict it provider-side instead. An empty key
-// yields the tileless FOSS build. See README for the build command.
+// secret in the first place — restrict it provider-side instead. The default
+// styles are keyless; set PROTOMAPS_URL=none for an explicitly tileless build.
 const _protomapsUrl = String.fromEnvironment(
   'PROTOMAPS_URL',
-  defaultValue: 'https://api.protomaps.com/styles/v5',
+  defaultValue: defaultBasemapStyleUrlBase,
 );
 const _protomapsKey = String.fromEnvironment('PROTOMAPS_KEY');
 
+/// Label languages published by the default basemap host.
+const Set<String> bullMapStyleLabelLanguages = {
+  'ar',
+  'bg',
+  'cs',
+  'de',
+  'el',
+  'en',
+  'es',
+  'fa',
+  'fi',
+  'fr',
+  'hi',
+  'it',
+  'ko',
+  'pt',
+  'ru',
+  'tr',
+  'uk',
+  'vi',
+  'zh-Hans',
+};
+
+String _normalizeBase(String base) =>
+    base.trim().replaceFirst(RegExp(r'/+$'), '');
+
+/// Themes offered by the configured basemap.
+List<MapThemeEntity> selectableMapThemes({String? styleUrlBase}) =>
+    _normalizeBase(styleUrlBase ?? _protomapsUrl) == defaultBasemapStyleUrlBase
+    ? const [MapThemeEntity.light, MapThemeEntity.dark]
+    : MapThemeEntity.values;
+
+/// Adapts a stored theme without changing it in preferences.
+MapThemeEntity normalizeSelectableMapTheme(
+  MapThemeEntity theme, {
+  String? styleUrlBase,
+}) {
+  if (_normalizeBase(styleUrlBase ?? _protomapsUrl) !=
+      defaultBasemapStyleUrlBase) {
+    return theme;
+  }
+  return switch (theme) {
+    MapThemeEntity.light || MapThemeEntity.white => MapThemeEntity.light,
+    MapThemeEntity.dark ||
+    MapThemeEntity.grayscale ||
+    MapThemeEntity.black => MapThemeEntity.dark,
+  };
+}
+
 /// BCP-47 codes supported by Protomaps v5 (docs.protomaps.com/basemaps/localization).
-/// Used both to validate the language picked for the style URL and to pick
-/// the right `name:xx` field when rewriting label expressions.
+/// The default basemap host serves only [bullMapStyleLabelLanguages].
 const Set<String> protomapsSupportedLanguages = {
   'ar',
   'bg',
@@ -72,16 +122,16 @@ String resolveMapLabelLanguage(String? userLocaleTag) {
   final tag =
       userLocaleTag ?? PlatformDispatcher.instance.locale.toLanguageTag();
   if (protomapsSupportedLanguages.contains(tag)) return tag;
-  if (tag == 'zh-TW' ||
-      tag == 'zh_TW' ||
-      tag == 'zh-HK' ||
-      tag == 'zh_HK' ||
-      tag == 'zh-MO' ||
-      tag == 'zh_MO') {
-    return 'zh-Hant';
+  final subtags = tag.split(RegExp(r'[-_]'));
+  final lang = subtags.first;
+  if (lang == 'zh') {
+    const traditionalSubtags = {'hant', 'tw', 'hk', 'mo'};
+    final isTraditional = subtags
+        .skip(1)
+        .takeWhile((subtag) => subtag.length > 1)
+        .any((subtag) => traditionalSubtags.contains(subtag.toLowerCase()));
+    return isTraditional ? 'zh-Hant' : 'zh-Hans';
   }
-  final lang = tag.split(RegExp(r'[-_]')).first;
-  if (lang == 'zh') return 'zh-Hans';
   if (protomapsSupportedLanguages.contains(lang)) return lang;
   return 'en';
 }
@@ -91,12 +141,7 @@ class MapRemoteDataSource {
   /// client and the compile-time `--dart-define` values, so production call
   /// sites stay `MapRemoteDataSource()`.
   ///
-  /// They exist because this class parses a THIRD-PARTY document — the Protomaps
-  /// style JSON and its TileJSON — and every field it reads is a place a schema
-  /// change can break the map for every user at once. Without a seam, none of
-  /// that parsing was reachable from a test: under `flutter test` there is no
-  /// compiled-in key, so getStyleUrl returned null on its first line and the
-  /// remaining ~100 lines never ran.
+  /// Tests can validate style JSON without contacting the configured tile host.
   ///
   /// A factory rather than a client instance: each request closes its client
   /// when done, so a single injected instance would be unusable after the first
@@ -107,7 +152,7 @@ class MapRemoteDataSource {
     String? styleUrlBase,
   }) : _newClient = clientFactory ?? http.Client.new,
        _apiKey = apiKey ?? _protomapsKey,
-       _styleUrlBase = styleUrlBase ?? _protomapsUrl;
+       _styleUrlBase = (styleUrlBase ?? _protomapsUrl).trim();
 
   final http.Client Function() _newClient;
   final String _apiKey;
@@ -117,7 +162,7 @@ class MapRemoteDataSource {
   /// tile-less.
   ///
   /// Returns a URL rather than a parsed style because MapLibre Native fetches
-  /// and parses the style itself. Protomaps' own style is therefore used
+  /// and parses the style itself. The configured style is therefore used
   /// verbatim — no `text-field` rewriting, no hand-rolled sprite pipeline.
   ///
   /// The style is still fetched once here purely to validate it. That looks
@@ -125,39 +170,62 @@ class MapRemoteDataSource {
   /// usually absorbs that) and it is deliberate: maplibre 0.3.5 emits no
   /// style-load-failure event, so an expired key or a captive portal would
   /// otherwise leave a silent blank map with no way to detect it. Validating in
-  /// Dart keeps the deliberate tile-less fallback that the keyless build
-  /// already relies on. Drop this once upstream exposes a failure event.
+  /// Dart lets the caller fall back to a tileless map if the style is unusable.
+  /// Drop this once upstream exposes a failure event.
   Future<String?> getStyleUrl({
     MapThemeEntity theme = MapThemeEntity.light,
     String? userLocaleTag,
     bool tilesEnabled = true,
   }) async {
-    // No key → the FOSS / reproducible build. Return null instead of throwing
-    // so the app degrades to a functional, tileless map (record activities,
-    // see your track on a blank canvas) rather than getting stuck on a spinner.
-    //
-    // tilesEnabled == false → the user opted out (Preferences) even though a
-    // key was compiled in. Every map-tile request reveals the current
-    // viewport — and therefore an approximation of the live position, and
-    // past activity locations via the detail page — to the tile host. This
-    // makes a keyed build behave exactly like the keyless one: same
-    // tileless map, zero network calls to Protomaps. See
-    // docs/AUDIT-2026-07.md §5.
-    if (_apiKey.isEmpty || !tilesEnabled) {
-      logs.warning(
-        'getStyleUrl: tileless map '
-        '(keyEmpty: ${_apiKey.isEmpty}, tilesEnabled: $tilesEnabled)',
-      );
+    // A build-time disable or the Preferences opt-out must stop even the
+    // validation request. Tile requests disclose the viewport to the host.
+    if (!tilesEnabled) {
+      logs.warning('getStyleUrl: map tiles disabled in preferences');
+      return null;
+    }
+    final normalizedBase = _normalizeBase(_styleUrlBase);
+    if (normalizedBase.isEmpty || normalizedBase.toLowerCase() == 'none') {
+      logs.warning('getStyleUrl: map tiles disabled by PROTOMAPS_URL');
       return null;
     }
 
-    final lang = resolveMapLabelLanguage(userLocaleTag);
-    final styleUrl = '$_styleUrlBase/${theme.name}/$lang.json?key=$_apiKey';
+    final base = Uri.parse(_styleUrlBase);
+    final isBullBasemap = normalizedBase == defaultBasemapStyleUrlBase;
+    final isDefaultHost =
+        base.host == Uri.parse(defaultBasemapStyleUrlBase).host;
+    if (isDefaultHost && _apiKey.isNotEmpty) {
+      logs.warning(
+        'getStyleUrl: ignoring PROTOMAPS_KEY for the default basemap',
+      );
+    }
+    final resolved = resolveMapLabelLanguage(userLocaleTag);
+    final lang = isBullBasemap && !bullMapStyleLabelLanguages.contains(resolved)
+        ? 'en'
+        : resolved;
+    final effectiveTheme = normalizeSelectableMapTheme(
+      theme,
+      styleUrlBase: normalizedBase,
+    );
+    final basePath = base.path.replaceFirst(RegExp(r'/+$'), '');
+    var styleUri = base
+        .replace(path: '$basePath/${effectiveTheme.name}/$lang.json')
+        .removeFragment();
+    if (isDefaultHost && base.queryParametersAll.containsKey('key')) {
+      styleUri = styleUri.replace(
+        queryParameters: {...base.queryParametersAll}..remove('key'),
+      );
+    } else if (!isDefaultHost && _apiKey.isNotEmpty) {
+      styleUri = styleUri.replace(
+        queryParameters: {...base.queryParametersAll, 'key': _apiKey},
+      );
+    }
+    final styleUrl = styleUri.toString();
     logs.info('getStyleUrl: validating style ${_redactKey(styleUrl)}');
 
-    final String styleText;
+    final Object? styleJson;
     try {
-      styleText = await _httpGet(styleUrl);
+      final styleText = await _httpGet(styleUrl);
+      styleJson = await compute(jsonDecode, styleText);
     } on MapStyleUnreachable catch (error) {
       // Unreachable now is not the same as unusable. The validation below
       // exists because maplibre reports no style-load failure, so a bad key
@@ -169,8 +237,10 @@ class MapRemoteDataSource {
       // is sitting on the device.
       logs.warning('getStyleUrl: unvalidated, host unreachable ($error)');
       return styleUrl;
+    } on FormatException {
+      // A parse error can include the response body, which may echo the key.
+      throw 'Protomaps style is not valid UTF-8 JSON: ${_redactKey(styleUrl)}';
     }
-    final styleJson = await compute(jsonDecode, styleText);
     if (styleJson is! Map<String, dynamic>) {
       throw 'Protomaps style is not a JSON object: ${_redactKey(styleUrl)}';
     }
@@ -186,9 +256,20 @@ class MapRemoteDataSource {
     return styleUrl;
   }
 
-  // Strip the API key before a URL goes into a thrown/logged error string.
-  static String _redactKey(String url) =>
-      url.replaceAll(RegExp(r'key=[^&]*'), 'key=***');
+  // Transport exceptions can include the URL or quote the decoded key in
+  // their message. Redact the known value before matching query parameters.
+  String _redactKey(String text) {
+    if (_apiKey.isNotEmpty) {
+      text = text
+          .replaceAll(Uri.encodeQueryComponent(_apiKey), '***')
+          .replaceAll(Uri.encodeComponent(_apiKey), '***')
+          .replaceAll(_apiKey, '***');
+    }
+    return text.replaceAllMapped(
+      RegExp(r'([?&]key=)[^&#\s),]*'),
+      (match) => '${match[1]}***',
+    );
+  }
 
   // Cap every map resource fetch (TileJSON, style, sprites, tiles) so a hung
   // Protomaps connection can't leave the map-setup future pending forever.

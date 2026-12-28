@@ -59,6 +59,7 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
            positionStream ?? PositionStreamController(location: location),
        super(const MapState()) {
     on<InitMap>(_onInitMap);
+    on<RefreshMapStyle>(_onRefreshMapStyle, transformer: restartable());
     on<EnsureTracking>(_onEnsureTracking);
     on<LocationServiceChanged>(
       (event, emit) =>
@@ -133,10 +134,11 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
       final changed = seeded && style != _appliedStyle;
       _appliedStyle = style;
       if (!seeded || isClosed) return;
-      // The style is resolved from the theme, the tile opt-out and the map
-      // label language. Anything else only moves buttons or changes the
-      // sampling rate, and re-resolving for those flashes the loading UI.
-      add(changed ? const InitMap() : const RefreshRecordingPreferences());
+      // Invalidate in-flight lookups before the refresh event is handled.
+      if (changed) _styleRevision++;
+      add(
+        changed ? const RefreshMapStyle() : const RefreshRecordingPreferences(),
+      );
     });
 
     _recordingSub = _recording.watch().listen((recordingState) {
@@ -183,6 +185,7 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   StreamSubscription<RecordingState>? _recordingSub;
   StreamSubscription<PreferencesEntity>? _preferencesSub;
   (MapThemeEntity, bool, String?)? _appliedStyle;
+  int _styleRevision = 0;
   StreamSubscription<double>? _compassSub;
 
   /// Last profile handed to the stream controller. Tracked here rather than
@@ -209,11 +212,12 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   }
 
   /// Pulls the recording preferences into state and pushes the sampling detail
-  /// down to the stream controller. Shared by [InitMap] and
-  /// [RefreshRecordingPreferences] so the two can never drift apart.
+  /// down to the stream controller. Shared by [InitMap] and the preference
+  /// refresh events so they can never drift apart.
   Future<void> _loadRecordingPreferences(Emitter<MapState> emit) async {
     try {
       final preferences = await _preferences.fetch();
+      if (emit.isDone) return;
       emit(
         state.copyWith(
           selectedActivityType: preferences.lastActivityType,
@@ -295,6 +299,7 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
   }
 
   Future<void> _onInitMap(InitMap event, Emitter<MapState> emit) async {
+    final styleRevision = _styleRevision;
     emit(state.copyWith(loadingStatus: LoadingStatus.localizing));
 
     // Loaded BEFORE the stream is opened below, so the first open already uses
@@ -323,9 +328,10 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
     unawaited(_recording.resumeOngoing());
 
     try {
+      final userLocation = await _location.getCurrentLocation();
       emit(
         state.copyWith(
-          userLocation: await _location.getCurrentLocation(),
+          userLocation: userLocation,
           locationServiceEnabled: true,
         ),
       );
@@ -342,19 +348,45 @@ class MapBloc extends Bloc<MapEvent, MapState> with WidgetsBindingObserver {
       logs.severe('InitMap getUserLocation', error: e, trace: s);
     }
 
-    emit(state.copyWith(loadingStatus: LoadingStatus.loadingMap));
+    try {
+      // A preference change during GPS setup already scheduled its own lookup.
+      if (styleRevision != _styleRevision || emit.isDone) return;
+      emit(state.copyWith(loadingStatus: LoadingStatus.loadingMap));
+      await _resolveMapStyle(emit, styleRevision, 'InitMap');
+    } finally {
+      if (!emit.isDone) emit(state.copyWith(loadingStatus: null));
+    }
+  }
+
+  Future<void> _onRefreshMapStyle(
+    RefreshMapStyle event,
+    Emitter<MapState> emit,
+  ) async {
+    // Detach remote tiles without waiting for GPS or replacing the map with
+    // a loading view. A newer preference can supersede a slow style lookup.
+    await _resolveMapStyle(emit, _styleRevision, 'RefreshMapStyle');
+
+    // A single settings write may also change recording or control options.
+    if (!emit.isDone) await _loadRecordingPreferences(emit);
+  }
+
+  Future<void> _resolveMapStyle(
+    Emitter<MapState> emit,
+    int revision,
+    String operation,
+  ) async {
     try {
       final styleUrl = await _getMapStyleUrlUseCase();
+      if (revision != _styleRevision || emit.isDone) return;
       logs.info(
-        'InitMap getStyleUrl: style '
+        '$operation getStyleUrl: style '
         '${styleUrl == null ? 'null (tileless)' : 'resolved'}',
       );
       emit(state.copyWith(styleUrl: styleUrl));
     } catch (e, s) {
-      logs.severe('InitMap getStyleUrl', error: e, trace: s);
+      if (revision != _styleRevision || emit.isDone) return;
+      logs.severe('$operation getStyleUrl', error: e, trace: s);
       emit(state.copyWith(error: AppError(e.toString())));
-    } finally {
-      emit(state.copyWith(loadingStatus: null));
     }
   }
 

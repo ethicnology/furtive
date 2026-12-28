@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:activity_profile/activity_profile.dart';
@@ -8,6 +9,63 @@ import 'package:activities/activities.dart';
 import 'package:furtive/features/activities/gpx.dart';
 import 'package:geo/geo.dart';
 import 'package:xml/xml.dart';
+import 'package:xml/xml_events.dart';
+
+const _maxGpxFileBytes = 10 * 1024 * 1024;
+
+/// Combined track and route point budget (over 55 hours at 1 Hz).
+const maxGpxTrackPoints = 200000;
+const _maxGpxNameLength = 120;
+const _maxGpxDescriptionLength = 2000;
+const _maxGpxXmlDepth = 64;
+
+Stream<List<int>> _readGpxBytes(File file) async* {
+  var size = 0;
+  // Read at most one extra byte to detect overflow, without trusting a size
+  // checked before opening the file.
+  await for (final chunk in file.openRead(0, _maxGpxFileBytes + 1)) {
+    size += chunk.length;
+    if (size > _maxGpxFileBytes) {
+      throw GpxParseError('File too large (maximum 10 MiB)');
+    }
+    yield chunk;
+  }
+}
+
+void _checkGpxXmlBounds(String content) {
+  const groupNames = {'trk', 'trkseg', 'rte'};
+  final parents = <String>[];
+  var pointCount = 0;
+
+  // Count lazily before building a DOM or any points, including invalid
+  // coordinates and prefixed elements.
+  for (final event in parseEvents(content, validateNesting: true)) {
+    if (event is XmlStartElementEvent) {
+      if (parents.length >= _maxGpxXmlDepth) {
+        throw const FormatException('XML nesting is too deep');
+      }
+      final name = event.localName;
+      // The segment parser walks descendants. Recursive groups would let
+      // it materialize the same points repeatedly, bypassing the budget.
+      if (groupNames.contains(name) && parents.contains(name)) {
+        throw FormatException('Nested <$name> elements are not supported');
+      }
+      if ((name == 'trkpt' || name == 'rtept') &&
+          ++pointCount > maxGpxTrackPoints) {
+        throw const FormatException(
+          'Too many track or route points (maximum $maxGpxTrackPoints)',
+        );
+      }
+      if (!event.isSelfClosing) parents.add(name);
+    } else if (event is XmlEndElementEvent) {
+      parents.removeLast();
+    }
+  }
+}
+
+String? _boundedMetadata(String? text, int maxLength) => text == null
+    ? null
+    : String.fromCharCodes(text.trim().runes.take(maxLength));
 
 /// Result of parsing GPX content off the main isolate — see [_parseGpxContent].
 class _GpxParseResult {
@@ -36,15 +94,16 @@ typedef _GpxParseRequest = ({String content, DateTime fallbackTime});
 /// propagate back to the caller isolate the same way `compute` propagates
 /// any other exception.
 _GpxParseResult _parseGpxContent(_GpxParseRequest request) {
-  final content = request.content;
-  final XmlDocument doc;
+  final XmlElement root;
   try {
-    doc = XmlDocument.parse(content);
+    _checkGpxXmlBounds(request.content);
+    root = XmlDocument.parse(request.content).rootElement;
+  } on FormatException catch (e) {
+    throw GpxParseError(e.message);
   } catch (e) {
     throw GpxParseError(e.toString());
   }
 
-  final root = doc.rootElement;
   // Accept both gpx 1.0 and 1.1 — trkpt structure is identical between
   // them and we tolerate either xmlns.
   if (root.localName != 'gpx') {
@@ -150,11 +209,14 @@ _GpxParseResult _parseGpxContent(_GpxParseRequest request) {
   if (points.isEmpty) throw const GpxNoPointsError();
 
   final metadata = root.findElements('metadata').firstOrNull;
-  final metadataName = metadata?.findElements('name').firstOrNull?.innerText;
-  final metadataDescription = metadata
-      ?.findElements('desc')
-      .firstOrNull
-      ?.innerText;
+  final metadataName = _boundedMetadata(
+    metadata?.findElements('name').firstOrNull?.innerText,
+    _maxGpxNameLength,
+  );
+  final metadataDescription = _boundedMetadata(
+    metadata?.findElements('desc').firstOrNull?.innerText,
+    _maxGpxDescriptionLength,
+  );
   final trackType = root
       .findElements('trk')
       .map((trk) => trk.findElements('type').firstOrNull?.innerText)
@@ -215,32 +277,14 @@ class ImportActivityFromGpxUseCase {
   final ActivityRepository _activities;
   final Clock _clock;
 
-  /// Files larger than this are rejected before parsing.
-  ///
-  /// This bounds PEAK MEMORY, nothing else. A previous version of this comment
-  /// claimed the ceiling defended against billion-laughs / quadratic-blowup XML
-  /// "because the xml package doesn't disable DTD entity expansion". Both halves
-  /// were wrong, and the claim is now pinned by tests in gpx_xml_safety_test.dart:
-  /// package:xml does NOT expand custom DTD entities (a billion-laughs payload
-  /// parses to the literal `&d;`) and does NOT resolve external ones (no XXE) —
-  /// and a size cap could never have stopped billion-laughs anyway, whose whole
-  /// point is that ~1 KB of input expands to gigabytes.
-  ///
-  /// What the cap does buy: [call] reads the file into a String and `compute`
-  /// then COPIES it to the parse isolate, so the real peak is roughly 2-3x the
-  /// file size. 10 MB already covers a 24 h recording at 1 Hz (a typical 2 h GPX
-  /// is ~300-400 KB), so the old 50 MB ceiling only bought a ~150 MB peak and an
-  /// OOM risk on entry-level Android.
-  static const _maxFileBytes = 10 * 1024 * 1024;
-
   Future<ActivityEntity> call(File file) async {
-    final size = await file.length();
-    if (size > _maxFileBytes) {
-      throw GpxParseError(
-        'File too large (${(size / 1024 / 1024).toStringAsFixed(1)} MB)',
-      );
+    final String content;
+    try {
+      // The chunked decoder preserves UTF-8 sequences split across reads.
+      content = await utf8.decoder.bind(_readGpxBytes(file)).join();
+    } on FormatException {
+      throw GpxParseError('File is not valid UTF-8');
     }
-    final content = await file.readAsString();
 
     // Parse + build points on a background isolate — see _parseGpxContent's
     // doc for why. `compute` marshals the result back (or rethrows a parse
@@ -256,8 +300,8 @@ class ImportActivityFromGpxUseCase {
       RegExp(r'\.gpx$', caseSensitive: false),
       '',
     );
-    final name = (metadataName != null && metadataName.trim().isNotEmpty)
-        ? metadataName.trim()
+    final name = (metadataName != null && metadataName.isNotEmpty)
+        ? metadataName
         : (fallbackName.isNotEmpty ? fallbackName : kDefaultActivityName);
 
     // min/max over the REAL (active) fixes only — not first/last, and not
@@ -288,7 +332,7 @@ class ImportActivityFromGpxUseCase {
     final activity = ActivityEntity(
       id: id,
       name: name,
-      description: parsed.metadataDescription?.trim() ?? '',
+      description: parsed.metadataDescription ?? '',
       createdAt: createdAt,
       startedAt: startedAt,
       stoppedAt: stoppedAt,

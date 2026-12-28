@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:activities/testing.dart';
 import 'package:furtive/features/preferences/page.dart';
@@ -63,13 +64,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  /// The lock-screen switch specifically. Every other control on this page
-  /// (map theme, map tiles) makes PreferencesBloc reach into the service
-  /// locator for MapBloc to re-init the map, which would turn a preferences
-  /// test into a test that has to stand up the GPS stack. This toggle only
-  /// calls LockScreenFacade, which is a no-op off Android.
-  ///
-  /// Located by its label rather than by position: this used to be "the last
+  /// Located by label rather than by position: this used to be "the last
   /// switch", which silently started pointing at a different setting the
   /// moment one was added below it.
   Finder lockScreenSwitch() => find.ancestor(
@@ -79,6 +74,29 @@ void main() {
 
   Finder milestoneSlider() =>
       find.byKey(const ValueKey('milestone-interval-slider'));
+
+  for (final (stored, selected) in [
+    (MapThemeEntity.white, MapThemeEntity.light),
+    (MapThemeEntity.grayscale, MapThemeEntity.dark),
+    (MapThemeEntity.black, MapThemeEntity.dark),
+  ]) {
+    testWidgets('the default basemap shows $selected for stored $stored', (
+      tester,
+    ) async {
+      final repo = PreferencesRepository.inMemory();
+      addTearDown(repo.close);
+      await repo.store((await repo.fetch()).copyWith(mapTheme: stored));
+
+      await pumpPage(tester, repo);
+
+      final dropdown = tester.widget<LabeledDropdown<MapThemeEntity>>(
+        find.byType(LabeledDropdown<MapThemeEntity>),
+      );
+      expect(dropdown.value, selected);
+      expect(dropdown.items, [MapThemeEntity.light, MapThemeEntity.dark]);
+      expect((await repo.fetch()).mapTheme, stored);
+    });
+  }
 
   testWidgets('failed initial load offers retry and recovers', (tester) async {
     final repo = _FailOnceReadRepository();
@@ -124,6 +142,34 @@ void main() {
     // The page stays open: there is nothing left to confirm.
     expect(find.byType(PreferencesPage), findsOneWidget);
   });
+
+  testWidgets(
+    'enabling lock-screen visibility does not directly change the Android flag',
+    (tester) async {
+      final repo = PreferencesRepository.inMemory();
+      final preferences = await repo.fetch();
+      await repo.store(preferences.copyWith(showOnLockScreen: false));
+      const channel = MethodChannel('app.furtive/lock_screen');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      addTearDown(repo.close);
+
+      await pumpPage(tester, repo);
+      await tester.ensureVisible(lockScreenSwitch());
+      await tester.pumpAndSettle();
+      await tester.tap(lockScreenSwitch());
+      await tester.pumpAndSettle();
+
+      expect((await repo.fetch()).showOnLockScreen, isTrue);
+      expect(calls, isEmpty);
+    },
+    variant: TargetPlatformVariant.only(TargetPlatform.android),
+  );
 
   testWidgets(
     'a failed auto-save reports the failure and rolls the control back to '

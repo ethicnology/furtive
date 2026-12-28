@@ -1,11 +1,14 @@
 import 'dart:async';
 import 'package:diagnostics/diagnostics.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:platform_services/platform_services.dart';
 import 'package:furtive/app/global.dart';
 import 'package:furtive/app/legacy_preferences.dart';
 import 'package:furtive/app/locale_cubit.dart';
+import 'package:furtive/app/lock_screen_controller.dart';
+import 'package:furtive/app/lock_screen_navigation.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/offline_maps/map_storage.dart';
 import 'package:furtive/features/offline_maps/offline_maps_cubit.dart';
@@ -16,7 +19,6 @@ import 'package:furtive/app/recording_bloc.dart';
 import 'package:furtive/features/share/live_share_cubit.dart';
 import 'package:furtive/l10n/app_localizations.dart';
 import 'package:intl/date_symbol_data_local.dart';
-import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:preferences/preferences.dart';
 import 'package:ui_kit/ui_kit.dart';
@@ -35,6 +37,27 @@ void main() {
       final appDir = await getApplicationDocumentsDirectory();
       logs = MyLogs.init(directory: appDir, context: Global.diagnosticContext);
       await logs.ensureLogsExist();
+
+      // On iOS, excluding Documents and Library/Application Support covers
+      // app.sqlite, preferences.sqlite, future SQLite journals and sidecars,
+      // logs.tsv, offline_areas.json and mbgl-offline.db without migrating
+      // existing files or waiting for new ones to appear.
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final paths = [appDir.path];
+        try {
+          final supportDir = await getApplicationSupportDirectory();
+          await supportDir.create(recursive: true);
+          paths.add(supportDir.path);
+        } catch (e, st) {
+          logs.warning(
+            'Failed to prepare Application Support for backup exclusion',
+            error: e,
+            trace: st,
+          );
+        }
+        // Still exclude Documents if Application Support could not be prepared.
+        unawaited(BackupExclusionFacade().excludeFromBackup(paths));
+      }
 
       // Diagnostic-only: log why the previous process instance disappeared
       // (see docs/AUDIT-2026-07.md §1.2 [P2-e]). Cannot recover a lost recording,
@@ -105,47 +128,19 @@ void main() {
       // On first launch the row doesn't exist yet (beforeOpen runs lazily on
       // first query), so fetch() may throw — fall back to system locale.
       Locale? storedLocale;
-      var showOnLockScreen = true;
       try {
         final prefs = await PreferencesRepository().fetch();
         if (prefs.uiLocale != null) {
           storedLocale = parseLocaleTag(prefs.uiLocale!);
         }
-        showOnLockScreen = prefs.showOnLockScreen;
       } catch (e, st) {
         logs.warning('Failed to read locale preference', error: e, trace: st);
       }
       getIt.registerSingleton<LocaleCubit>(LocaleCubit(storedLocale));
 
-      // Android only (no-op elsewhere): apply the stored lock-screen
-      // visibility preference. The manifest's showWhenLocked="true" is only
-      // the cold-start default, matching this preference's own true
-      // default — this call only has an observable effect once the user has
-      // actually turned the preference off. See docs/AUDIT-2026-07.md §5.
-      unawaited(LockScreenFacade().setShowWhenLocked(showOnLockScreen));
-
-      // iOS only (no-op elsewhere): exclude the SQLite DB and the log file
-      // from the iCloud/iTunes backup, matching Android's manifest-level
-      // opt-out. Placed after the GetPreferencesUseCase() call above, which
-      // just forced LazyDatabase to open/create app.sqlite — excluding a
-      // path before the file exists would silently no-op and never be
-      // retried. See docs/AUDIT-2026-07.md §5 and BackupExclusionFacade.
-      unawaited(
-        BackupExclusionFacade().excludeFromBackup([
-          p.join(appDir.path, 'app.sqlite'),
-          p.join(appDir.path, 'app.sqlite-wal'),
-          p.join(appDir.path, 'app.sqlite-shm'),
-          p.join(appDir.path, 'app.sqlite-journal'),
-          // The settings database is small and holds no location, but it
-          // does hold what a user chose; the same "no cloud" posture that
-          // excludes the recordings excludes it.
-          p.join(appDir.path, 'preferences.sqlite'),
-          p.join(appDir.path, 'preferences.sqlite-wal'),
-          p.join(appDir.path, 'preferences.sqlite-shm'),
-          p.join(appDir.path, 'preferences.sqlite-journal'),
-          logs.logsFile.path,
-        ]),
-      );
+      // Watch the persisted preference after the handover, before the UI can
+      // start or resume a recording.
+      final lockScreen = LockScreenNavigation(getIt<LockScreenController>());
 
       FlutterError.onError = (FlutterErrorDetails details) {
         logs.severe(
@@ -155,7 +150,7 @@ void main() {
         );
       };
 
-      runApp(const MyApp());
+      runApp(MyApp(lockScreen: lockScreen));
     },
     (error, stack) {
       // logs is assigned partway through startup; if something before that
@@ -171,7 +166,9 @@ void main() {
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, required this.lockScreen});
+
+  final LockScreenNavigation lockScreen;
 
   @override
   Widget build(BuildContext context) {
@@ -196,7 +193,9 @@ class MyApp extends StatelessWidget {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           locale: locale,
-          home: const StartupGate(),
+          navigatorObservers: [lockScreen],
+          scaffoldMessengerKey: lockScreen.messengerKey,
+          home: StartupGate(lockScreen: lockScreen),
         ),
       ),
     );

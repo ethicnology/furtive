@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 
 /// Background/foreground colour pairs used across the app. Kept as an enum
 /// (rather than one const per role) so call sites read `AppColors.x.y`

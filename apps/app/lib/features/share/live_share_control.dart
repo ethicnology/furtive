@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:furtive/features/share/live_share_cubit.dart';
 import 'package:furtive/l10n/app_localizations.dart';
@@ -17,15 +17,19 @@ import 'package:ui_kit/ui_kit.dart';
 /// Reachable whether or not a recording is running, since a share can be
 /// armed in advance.
 class LiveShareControl extends StatelessWidget {
-  const LiveShareControl({super.key});
+  const LiveShareControl({super.key, this.runOutsideMap});
+
+  final Future<void> Function(Future<void> Function())? runOutsideMap;
 
   /// The control, or null when this build has no sharing configured.
   ///
   /// Null rather than an empty widget because the caller's layout spaces
   /// around a control that exists; an invisible one would leave a gap.
-  static Widget? maybe(BuildContext context) =>
-      context.read<LiveShareCubit>().isConfigured
-      ? const LiveShareControl()
+  static Widget? maybe(
+    BuildContext context, {
+    Future<void> Function(Future<void> Function())? runOutsideMap,
+  }) => context.read<LiveShareCubit>().isConfigured
+      ? LiveShareControl(runOutsideMap: runOutsideMap)
       : null;
 
   @override
@@ -57,6 +61,9 @@ class LiveShareControl extends StatelessWidget {
     try {
       final link =
           sharing.state.link ?? await sharing.start(password: password);
+      if (link == null || !context.mounted || sharing.state.link != link) {
+        return;
+      }
       final result = await SharePlus.instance.share(ShareParams(text: link));
       if (context.mounted &&
           sharing.state.isActive &&
@@ -117,7 +124,15 @@ class LiveShareControl extends StatelessWidget {
           heroTag: 'live-share',
           onPressed: share.isStarting
               ? null
-              : () => _showLiveShareActions(context, sharing),
+              : () {
+                  Future<void> open() async {
+                    if (context.mounted) {
+                      await _showLiveShareActions(context, sharing);
+                    }
+                  }
+
+                  unawaited(runOutsideMap?.call(open) ?? open());
+                },
           backgroundColor: share.isActive && share.connectedRelays > 0
               ? kMint
               : AppColors.secondary.background,
@@ -181,7 +196,7 @@ class LiveShareControl extends StatelessWidget {
                   obscureText: obscurePassword,
                   autocorrect: false,
                   enableSuggestions: false,
-                  autofillHints: const [AutofillHints.newPassword],
+                  autofillHints: null,
                   decoration: InputDecoration(
                     labelText: l10n.liveSharePassword,
                     prefixIcon: const Icon(Icons.lock_outline_rounded),

@@ -10,6 +10,7 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  material_ui: ^1.14.0
   geo:
     path: ../geo
   # Pinned, not ranged. maplibre_android 0.3.6 declares the ktlint Gradle

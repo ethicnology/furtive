@@ -2,9 +2,8 @@
 /// a user landing in a wrong locale can still recognise their language.
 ///
 /// UI locales are decoupled from map-label languages: the label language is
-/// derived from the UI locale at fetch time and narrowed to whatever Protomaps
-/// actually supports (see `resolveMapLabelLanguage` in
-/// map_remote_data_source.dart), so the UI can be localised independently.
+/// derived from the UI locale and narrowed to what the configured basemap
+/// host serves, so the UI can be localised independently.
 const uiLanguageNativeNames = <String, String>{
   'en': 'English',
   'fr': 'Français',

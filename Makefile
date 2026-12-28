@@ -8,7 +8,7 @@
 # the same files, so the two routes cannot drift in their values.
 
 CONTAINER ?= podman
-MODE      ?= release
+export MODE ?= release
 GRADLE_HEAP ?= 4g
 
 # The pinned inputs, read from the files that own them rather than copied here.
@@ -24,49 +24,24 @@ ANDROID_NDK          := $(shell sed -n 's/^android\.ndkVersion=//p' $(GRADLE_PRO
 # value that is both fixed and meaningful.
 SOURCE_DATE_EPOCH ?= $(shell git log -1 --format=%ct)
 
-# The tile key is never stored here. It comes from the environment if it is
-# already exported, otherwise the build asks for it on the terminal with the
-# echo off, and it lives only in the shell that runs the container. An empty
-# answer builds the tileless FOSS variant, which is a real build rather than a
-# broken one.
-#
-# `read -rs` is bash, and make would otherwise use /bin/sh.
+# Bash is used to filter the environment overrides before running the container.
 SHELL := /bin/bash
-
-# Asks once, at the top of a build, and exports the answer for everything the
-# recipe then runs. A terminal that cannot be read from is not an error: it is
-# the keyless build, announced as such.
-define ask_key
-if [ -n "$${PROTOMAPS_KEY:-}" ]; then \
-	echo "Tile key: taken from the environment."; \
-elif [ -t 0 ] && read -rsp 'Protomaps key (hidden, empty for the tileless build): ' PROTOMAPS_KEY; then \
-	echo; \
-else \
-	PROTOMAPS_KEY=''; \
-	echo "Tile key: none — building the tileless variant."; \
-fi; \
-export PROTOMAPS_KEY;
-endef
 
 CONTAINER_NAME := furtive-build
 
 .PHONY: apk aab clean images
 
-# The key is asked for first and carried into the sub-makes through the
-# environment: a recipe line is its own shell, so a prompt in a later target
-# could not hand anything back, and asking after the image build would mean
-# waiting out a download to answer one question.
 apk:
-	@$(call ask_key) $(MAKE) --no-print-directory images && \
+	@$(MAKE) --no-print-directory images && \
 	$(MAKE) --no-print-directory artefact FORMAT=apk \
-		BUILD_CMD="fvm flutter build apk --$(MODE)" \
-		IN_CONTAINER=/app/apps/app/build/app/outputs/flutter-apk/app-$(MODE).apk
+		BUILD_TARGET=apk \
+		IN_CONTAINER="/app/apps/app/build/app/outputs/flutter-apk/app-$$MODE.apk"
 
 aab:
-	@$(call ask_key) $(MAKE) --no-print-directory images && \
+	@$(MAKE) --no-print-directory images && \
 	$(MAKE) --no-print-directory artefact FORMAT=aab \
-		BUILD_CMD="fvm flutter build appbundle --$(MODE)" \
-		IN_CONTAINER=/app/apps/app/build/app/outputs/bundle/$(MODE)/app-$(MODE).aab
+		BUILD_TARGET=appbundle \
+		IN_CONTAINER="/app/apps/app/build/app/outputs/bundle/$$MODE/app-$$MODE.aab"
 
 images:
 	$(CONTAINER) build -f Containerfile.tools -t furtive-tools \
@@ -78,21 +53,35 @@ images:
 	$(CONTAINER) build -f Containerfile.app -t furtive-app \
 		--build-arg GRADLE_HEAP=$(GRADLE_HEAP) .
 
-# Not meant to be called directly: `apk` and `aab` set FORMAT, BUILD_CMD and
-# IN_CONTAINER for it.
+# Not meant to be called directly: `apk` and `aab` set FORMAT, BUILD_TARGET and
+# IN_CONTAINER for it. Inherit defines rather than putting their values in
+# the container engine's arguments, and expand them only in the static script.
+# Match build_release.dart: a key is only valid for an explicit custom host.
 artefact:
 	@-$(CONTAINER) rm -f $(CONTAINER_NAME) >/dev/null 2>&1
+	@base="$${PROTOMAPS_URL:-}"; \
+	base="$${base#"$${base%%[![:space:]]*}"}"; \
+	base="$${base%"$${base##*[![:space:]]}"}"; \
+	while [[ "$$base" == */ ]]; do base="$${base%/}"; done; \
+	case "$${base,,}" in ''|none) unset PROTOMAPS_KEY;; esac; \
+	if [[ "$$base" == https://maps.bullbitcoin.com/styles ]]; then unset PROTOMAPS_KEY; fi; \
+	defines=(); \
+	for name in PROTOMAPS_KEY PROTOMAPS_URL SHARE_VIEWER_URL SHARE_RELAYS; do \
+		if [[ "$${!name}" == *[![:space:]]* ]]; then defines+=(-e "$$name"); fi; \
+	done; \
 	$(CONTAINER) run --name $(CONTAINER_NAME) --ulimit nofile=65536:65536 \
 		-e SOURCE_DATE_EPOCH=$(SOURCE_DATE_EPOCH) \
-		-e PROTOMAPS_KEY -e PROTOMAPS_URL -e SHARE_VIEWER_URL -e SHARE_RELAYS \
-		furtive-app bash -c 'cd /app/apps/app && $(BUILD_CMD) \
-			$${PROTOMAPS_KEY:+--dart-define=PROTOMAPS_KEY=$$PROTOMAPS_KEY} \
-			$${PROTOMAPS_URL:+--dart-define=PROTOMAPS_URL=$$PROTOMAPS_URL} \
-			$${SHARE_VIEWER_URL:+--dart-define=SHARE_VIEWER_URL=$$SHARE_VIEWER_URL} \
-			$${SHARE_RELAYS:+--dart-define=SHARE_RELAYS=$$SHARE_RELAYS}'
-	$(CONTAINER) cp $(CONTAINER_NAME):$(IN_CONTAINER) ./app-$(MODE).$(FORMAT)
+		"$${defines[@]}" \
+		-w /app/apps/app furtive-app \
+		bash -c 'exec fvm flutter build "$$1" "$$2" \
+			$${PROTOMAPS_KEY:+"--dart-define=PROTOMAPS_KEY=$$PROTOMAPS_KEY"} \
+			$${PROTOMAPS_URL:+"--dart-define=PROTOMAPS_URL=$$PROTOMAPS_URL"} \
+			$${SHARE_VIEWER_URL:+"--dart-define=SHARE_VIEWER_URL=$$SHARE_VIEWER_URL"} \
+			$${SHARE_RELAYS:+"--dart-define=SHARE_RELAYS=$$SHARE_RELAYS"}' \
+		-- "$$BUILD_TARGET" "--$$MODE"
+	$(CONTAINER) cp "$(CONTAINER_NAME):$$IN_CONTAINER" "./app-$$MODE.$$FORMAT"
 	$(CONTAINER) rm $(CONTAINER_NAME)
-	@shasum -a 256 ./app-$(MODE).$(FORMAT) 2>/dev/null || sha256sum ./app-$(MODE).$(FORMAT)
+	@shasum -a 256 "./app-$$MODE.$$FORMAT" 2>/dev/null || sha256sum "./app-$$MODE.$$FORMAT"
 	@echo "The artefact is UNSIGNED by design: sign it out-of-band with zipalign and apksigner."
 
 clean:

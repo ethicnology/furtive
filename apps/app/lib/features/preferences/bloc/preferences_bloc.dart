@@ -1,7 +1,6 @@
 import 'package:bloc_concurrency/bloc_concurrency.dart';
 import 'package:diagnostics/diagnostics.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:platform_services/platform_services.dart';
 import 'package:furtive/features/preferences/bloc/preferences_event.dart';
 import 'package:furtive/features/preferences/bloc/preferences_state.dart';
 import 'package:preferences/preferences.dart';
@@ -10,9 +9,7 @@ class PreferencesBloc extends Bloc<PreferencesEvent, PreferencesState> {
   PreferencesBloc._({
     required PreferencesState initialState,
     PreferencesRepository? preferences,
-    LockScreenFacade? lockScreen,
   }) : _preferences = preferences ?? PreferencesRepository(),
-       _lockScreenFacade = lockScreen ?? LockScreenFacade(),
        super(initialState) {
     on<LoadPreferences>(_onLoadPreferences);
     // Writes are serialised: every Change* handler auto-dispatches one, and
@@ -30,13 +27,11 @@ class PreferencesBloc extends Bloc<PreferencesEvent, PreferencesState> {
   }
 
   final PreferencesRepository _preferences;
-  final LockScreenFacade _lockScreenFacade;
 
   /// Async factory: the initial state needs a storage read, which a constructor
-  /// cannot await. [repository]/[lockScreen] are injectable for tests.
+  /// cannot await. [repository] is injectable for tests.
   static Future<PreferencesBloc> create({
     PreferencesRepository? repository,
-    LockScreenFacade? lockScreen,
   }) async {
     final repo = repository ?? PreferencesRepository();
     final preferences = await repo.fetch();
@@ -46,7 +41,6 @@ class PreferencesBloc extends Bloc<PreferencesEvent, PreferencesState> {
         persisted: preferences,
       ),
       preferences: repo,
-      lockScreen: lockScreen,
     );
   }
 
@@ -125,13 +119,7 @@ class PreferencesBloc extends Bloc<PreferencesEvent, PreferencesState> {
     UpdatePreferences event,
     Emitter<PreferencesState> emit,
   ) async {
-    // Diff against the last-persisted preferences, NOT state.preferences: the
-    // Change* handlers already mutate state.preferences live as the user
-    // edits the form, so comparing against it here always finds "no change"
-    // and every live side effect below (map re-init, lock-screen toggle)
-    // would silently no-op until the next app restart. See
-    // docs/REVIEW-2026-07-FULL-APP.md C1.
-    final previous = state.persisted;
+    // Consumers watch the persisted settings and apply their own changes.
     emit(state.copyWith(isSaving: true, error: null, saveCompleted: null));
     try {
       await _preferences.store(event.preferences);
@@ -165,20 +153,5 @@ class PreferencesBloc extends Bloc<PreferencesEvent, PreferencesState> {
         saveCompleted: true,
       ),
     );
-
-    // Nothing is pushed anywhere from here. The map and the locale watch the
-    // settings and decide for themselves what a change means to them; this
-    // page only has to store what the user chose. It used to reach both
-    // through the service locator, which meant changing a setting required
-    // knowing every screen that reads one.
-
-    // Apply the lock-screen visibility toggle immediately (Android only,
-    // no-op elsewhere) so the user doesn't need to restart the app to see
-    // the effect.
-    if (previous.showOnLockScreen != event.preferences.showOnLockScreen) {
-      await _lockScreenFacade.setShowWhenLocked(
-        event.preferences.showOnLockScreen,
-      );
-    }
   }
 }

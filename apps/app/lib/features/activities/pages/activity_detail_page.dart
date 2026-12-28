@@ -1,6 +1,6 @@
 import 'dart:async';
 
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:furtive/views/map_camera.dart';
 import 'package:furtive/labels/activity_stats_labels.dart';
@@ -75,10 +75,8 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
       widget.loadMilestoneInterval ??
       () async =>
           (await PreferencesRepository().fetch()).mapMilestoneIntervalKm;
-  late final _exportActivityToGpxUseCase =
-      widget.exportActivity ?? ExportActivityToGpxUseCase().call;
-  late final _shareActivityUseCase =
-      widget.shareActivity ?? ShareActivityUseCase().call;
+  late final _exportActivityToGpxUseCase = ExportActivityToGpxUseCase();
+  late final _shareActivityUseCase = ShareActivityUseCase();
   String? _mapStyleUrl;
   int _mapMilestoneIntervalKm = 1;
   // _isMapStyleLoading covers ONLY the initial map-tile-style fetch.
@@ -372,13 +370,31 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
     );
   }
 
+  bool Function() _currentRouteCheck() {
+    final route = ModalRoute.of(context);
+    return () => mounted && route?.isCurrent == true;
+  }
+
+  bool get _appIsForeground {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed;
+  }
+
   Future<void> _exportToGpx() async {
     setState(() => _isExporting = true);
+    final isCurrent = _currentRouteCheck();
+    final id = widget.activity.id;
 
     try {
-      await _exportActivityToGpxUseCase(widget.activity.id);
+      await (widget.exportActivity?.call(id) ??
+          _exportActivityToGpxUseCase(
+            id,
+            canPresent: () => isCurrent() && _appIsForeground,
+          ));
 
-      if (mounted) {
+      // The chooser can return before the app is resumed. Keep feedback on
+      // the initiating route, but never send it to another page.
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context).gpxExportSuccess),
@@ -389,7 +405,7 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
       // The user backed out of the share sheet / directory picker —
       // silent no-op, not a failure (see L-G3 in docs/REVIEW-2026-07-FULL-APP.md).
     } catch (e) {
-      if (mounted) {
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -406,13 +422,17 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
   Future<void> _share() async {
     if (_isSharing) return;
     setState(() => _isSharing = true);
+    final isCurrent = _currentRouteCheck();
+    final activity = widget.activity.copyWith(name: _currentName);
     try {
-      await _shareActivityUseCase(
-        context,
-        widget.activity.copyWith(name: _currentName),
-      );
+      await (widget.shareActivity?.call(context, activity) ??
+          _shareActivityUseCase(
+            context,
+            activity,
+            canPresent: () => isCurrent() && _appIsForeground,
+          ));
     } catch (e) {
-      if (mounted) {
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(

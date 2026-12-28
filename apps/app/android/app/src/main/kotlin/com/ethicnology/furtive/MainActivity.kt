@@ -2,6 +2,7 @@ package com.ethicnology.furtive
 
 import android.app.ActivityManager
 import android.app.ApplicationExitInfo
+import android.app.KeyguardManager
 import android.content.Intent
 import android.location.LocationManager
 import android.provider.Settings
@@ -9,6 +10,7 @@ import android.os.Build
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodChannel
 
@@ -25,10 +27,8 @@ import io.flutter.plugin.common.MethodChannel
 private const val DIAGNOSTICS_CHANNEL = "app.furtive/diagnostics"
 
 // Dart calls this to toggle whether MainActivity may show on top of the lock
-// screen (see lib/core/facades/lock_screen_facade.dart). The manifest's
-// android:showWhenLocked="true" sets the default for a cold start; this lets
-// a user who finds the live map/position visible on their lock screen
-// undesirable turn it off without a rebuild, and re-enable it, at runtime.
+// screen. The manifest keeps it hidden until Dart reports the live map
+// is the only top page in an opted-in recording.
 // Purely a window-visibility flag — unrelated to the "activity killed on
 // unlock" bug (see AUDIT-2026-07.md §1: that was a resume-ordering bug, not
 // this attribute) and to process survival (§2).
@@ -43,12 +43,22 @@ private const val COMPASS_EVENT_CHANNEL = "app.furtive/compass"
 private const val COMPASS_METHOD_CHANNEL = "app.furtive/compass_control"
 
 class MainActivity : FlutterActivity() {
+    private var compassHandler: CompassStreamHandler? = null
+    private var channelMessenger: BinaryMessenger? = null
+    private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
+    private var pendingUnlock: MethodChannel.Result? = null
+    private var showWhenLockedRequested = false
+    private var legacyUnlock = false
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val messenger = flutterEngine.dartExecutor.binaryMessenger
+        channelMessenger = messenger
         val compass = CompassStreamHandler(this)
-        EventChannel(flutterEngine.dartExecutor.binaryMessenger, COMPASS_EVENT_CHANNEL)
+        compassHandler = compass
+        EventChannel(messenger, COMPASS_EVENT_CHANNEL)
             .setStreamHandler(compass)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, COMPASS_METHOD_CHANNEL)
+        MethodChannel(messenger, COMPASS_METHOD_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "updatePosition" -> {
@@ -57,6 +67,11 @@ class MainActivity : FlutterActivity() {
                         val altitude = call.argument<Double>("altitude") ?: 0.0
                         if (latitude == null || longitude == null) {
                             result.error("bad_args", "expected latitude/longitude", null)
+                        } else if (
+                            !latitude.isFinite() || !longitude.isFinite() || !altitude.isFinite() ||
+                            latitude !in -90.0..90.0 || longitude !in -180.0..180.0
+                        ) {
+                            result.error("bad_args", "coordinates out of range", null)
                         } else {
                             compass.updatePosition(latitude, longitude, altitude)
                             result.success(null)
@@ -65,7 +80,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DIAGNOSTICS_CHANNEL)
+        MethodChannel(messenger, DIAGNOSTICS_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "lastExitReason" -> result.success(lastExitReason())
@@ -74,7 +89,7 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LOCK_SCREEN_CHANNEL)
+        MethodChannel(messenger, LOCK_SCREEN_CHANNEL)
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "setShowWhenLocked" -> {
@@ -82,19 +97,84 @@ class MainActivity : FlutterActivity() {
                         if (enabled == null) {
                             result.error("bad_args", "expected a bool", null)
                         } else {
-                            setShowWhenLockedCompat(enabled)
+                            showWhenLockedRequested = enabled
+                            setShowWhenLockedCompat(enabled && !legacyUnlock)
                             result.success(null)
                         }
                     }
+                    "unlockForNavigation" -> unlockForNavigation(call.arguments == true, result)
                     else -> result.notImplemented()
                 }
             }
     }
 
-    // Activity.setShowWhenLocked(Boolean) is API 27+. The deprecated window
-    // flag remains the only runtime implementation on API 24-26; leaving those
-    // versions as a no-op would make the privacy toggle lie while the manifest's
-    // showWhenLocked=true continued exposing the map.
+    override fun onDestroy() {
+        pendingUnlock?.let { finishUnlock(it, false) }
+        compassHandler?.stop()
+        compassHandler = null
+        channelMessenger?.let { messenger ->
+            EventChannel(messenger, COMPASS_EVENT_CHANNEL).setStreamHandler(null)
+            MethodChannel(messenger, COMPASS_METHOD_CHANNEL).setMethodCallHandler(null)
+            MethodChannel(messenger, DIAGNOSTICS_CHANNEL).setMethodCallHandler(null)
+            MethodChannel(messenger, LOCK_SCREEN_CHANNEL).setMethodCallHandler(null)
+        }
+        channelMessenger = null
+        super.onDestroy()
+    }
+
+    private fun unlockForNavigation(prompt: Boolean, result: MethodChannel.Result) {
+        val manager = keyguard
+        when {
+            manager == null -> result.success(false)
+            runCatching { !manager.isKeyguardLocked }.getOrElse {
+                result.success(false)
+                return
+            } -> {
+                pendingUnlock?.let { finishUnlock(it, false) }
+                authorizeNavigation(result)
+            }
+            !prompt || pendingUnlock != null -> result.success(false)
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.O -> {
+                legacyUnlock = true
+                runCatching { setShowWhenLockedCompat(false) }
+                result.success(false)
+            }
+            else -> {
+                pendingUnlock = result
+                try {
+                    manager.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
+                        override fun onDismissSucceeded() = finishUnlock(result, true)
+                        override fun onDismissCancelled() = finishUnlock(result, false)
+                        override fun onDismissError() = finishUnlock(result, false)
+                    })
+                } catch (_: RuntimeException) {
+                    finishUnlock(result, false)
+                }
+            }
+        }
+    }
+
+    private fun finishUnlock(result: MethodChannel.Result, unlocked: Boolean) {
+        if (pendingUnlock !== result) return
+        pendingUnlock = null
+        if (unlocked) authorizeNavigation(result) else result.success(false)
+    }
+
+    private fun authorizeNavigation(result: MethodChannel.Result) {
+        // Disarm before replying, in case the device is immediately relocked.
+        showWhenLockedRequested = false
+        result.success(runCatching { setShowWhenLockedCompat(false) }.isSuccess)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && legacyUnlock && keyguard?.isKeyguardLocked == false) {
+            legacyUnlock = false
+            setShowWhenLockedCompat(showWhenLockedRequested)
+        }
+    }
+
+    // Activity.setShowWhenLocked is API 27+. Use the window flag on API 24–26.
     @Suppress("DEPRECATION")
     private fun setShowWhenLockedCompat(enabled: Boolean) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {

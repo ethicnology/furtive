@@ -10,6 +10,7 @@ import 'package:flutter/foundation.dart';
 import 'package:activities/activities.dart';
 import 'package:location/location.dart';
 import 'package:basemap/basemap.dart';
+import 'package:geo/geo.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/map/bloc/map_event.dart';
 import 'package:furtive/features/map/bloc/map_state.dart';
@@ -22,10 +23,8 @@ import 'support/fakes.dart';
 /// recording_bloc_test.dart and the stream lifecycle in
 /// position_stream_controller_test.dart.
 ///
-/// The real GetMapStyleUrlUseCase is used rather than a stub: with no
-/// PROTOMAPS_KEY compiled in (the case under `flutter test`) it takes the
-/// genuine tileless path and returns a null style, which is exactly what the
-/// keyless FOSS build does at runtime.
+/// Most tests use a deterministic tileless style so the real basemap
+/// validation request does not run. URL resolution is tested in basemap.
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -65,14 +64,19 @@ void main() {
     await db.close();
   });
 
-  MapBloc buildBloc({GetMapStyleUrlUseCase? style}) => MapBloc(
+  MapBloc buildBloc({
+    GetMapStyleUrlUseCase? style,
+    LocationRepository? locationOverride,
+  }) => MapBloc(
     recording: recording,
-    getMapStyleUrl: style ?? GetMapStyleUrlUseCase(preferences: preferences),
-    location: location,
-    positionStream: PositionStreamController(location: location, clock: clock),
-    // The same isolated store the style use case above reads: MapBloc reads
-    // the recording preferences on InitMap, and the default constructor would
-    // reach for the real settings database.
+    getMapStyleUrl: style ?? _TilelessStyle(preferences),
+    location: locationOverride ?? location,
+    positionStream: PositionStreamController(
+      location: locationOverride ?? location,
+      clock: clock,
+    ),
+    // MapBloc reads the recording preferences on InitMap. Use the same
+    // isolated store as the preference-aware style fake.
     preferences: preferences,
     // Reported as a non-Android platform so the facade short-circuits: the
     // compass is a native sensor stream with no meaning in a unit test, and
@@ -120,9 +124,8 @@ void main() {
   );
 
   test('a style-affecting setting re-resolves; another one does not', () async {
-    // Counting resolutions rather than watching the URL: this build has no
-    // tile key, so the answer is null either way — null is a first-class
-    // answer here, which makes it useless as a probe.
+    // Count resolutions rather than watching the URL: the tileless fake
+    // returns null on every call, independent of the stored theme.
     final style = _CountingStyle(preferences);
     final bloc = buildBloc(style: style);
     addTearDown(bloc.close);
@@ -149,6 +152,136 @@ void main() {
       style.calls,
       greaterThan(afterInit),
       reason: 'a new theme is a new style',
+    );
+  });
+
+  test('tile opt-out clears the style without waiting for a GPS fix', () async {
+    final gps = _BlockingLocation(currentLocation: fixAt(start));
+    final bloc = buildBloc(
+      style: _PreferenceStyle(preferences),
+      locationOverride: gps,
+    );
+    addTearDown(() async {
+      gps.pendingFix?.complete(fixAt(start));
+      await bloc.close();
+      await gps.dispose();
+    });
+
+    final initialized = bloc.stream.firstWhere(
+      (state) => state.styleUrl != null && state.loadingStatus == null,
+    );
+    bloc.add(const InitMap());
+    await initialized.timeout(const Duration(seconds: 2));
+    gps.pendingFix = Completer<PositionEntity>();
+
+    final updates = <MapState>[];
+    final sub = bloc.stream.listen(updates.add);
+    addTearDown(sub.cancel);
+    final disabled = bloc.stream.firstWhere(
+      (state) => state.styleUrl == null && state.mapControlsOnLeft,
+    );
+    await preferences.store(
+      (await preferences.fetch()).copyWith(
+        mapTilesEnabled: false,
+        mapControlsOnLeft: true,
+      ),
+    );
+
+    final state = await disabled.timeout(const Duration(seconds: 2));
+    expect(state.styleUrl, isNull);
+    expect(updates.map((state) => state.loadingStatus), everyElement(isNull));
+    expect(gps.currentLocationCalls, 1, reason: 'only InitMap asks for a fix');
+  });
+
+  for (final (initiallyEnabled, staleFailure) in [
+    (true, false),
+    (false, false),
+    (true, true),
+  ]) {
+    test('a pending InitMap ${staleFailure ? 'error' : 'result'} cannot undo '
+        'turning tiles ${initiallyEnabled ? 'off' : 'on'}', () async {
+      const url = 'https://example.com/style.json';
+      await preferences.store(
+        (await preferences.fetch()).copyWith(mapTilesEnabled: initiallyEnabled),
+      );
+      final stale = Completer<String?>();
+      final styleStarted = Completer<void>();
+      final style = _DeferredStyle(preferences, () {
+        styleStarted.complete();
+        return stale.future;
+      });
+      final bloc = buildBloc(style: style);
+      addTearDown(bloc.close);
+
+      bloc.add(const InitMap());
+      await styleStarted.future.timeout(const Duration(seconds: 2));
+      final newStyle = initiallyEnabled ? null : url;
+      final refreshed = bloc.stream.firstWhere(
+        (state) => state.styleUrl == newStyle && state.mapControlsOnLeft,
+      );
+      await preferences.store(
+        (await preferences.fetch()).copyWith(
+          mapTilesEnabled: !initiallyEnabled,
+          mapControlsOnLeft: true,
+        ),
+      );
+      await refreshed.timeout(const Duration(seconds: 2));
+      if (staleFailure) {
+        stale.completeError(StateError('obsolete style failure'));
+      } else {
+        stale.complete(initiallyEnabled ? url : null);
+      }
+      await Future<void>.delayed(Duration.zero);
+
+      expect(bloc.state.loadingStatus, isNull);
+      expect(bloc.state.styleUrl, newStyle);
+      expect(bloc.state.error, isNull);
+    });
+  }
+
+  test('a pending GPS fix cannot restore pre-opt-out map state', () async {
+    final gps = _BlockingLocation(currentLocation: fixAt(start));
+    final bloc = buildBloc(
+      style: _PreferenceStyle(preferences),
+      locationOverride: gps,
+    );
+    addTearDown(() async {
+      await bloc.close();
+      await gps.dispose();
+    });
+    final initialized = bloc.stream.firstWhere(
+      (state) => state.styleUrl != null && state.loadingStatus == null,
+    );
+    bloc.add(const InitMap());
+    await initialized.timeout(const Duration(seconds: 2));
+
+    final pending = gps.pendingFix = Completer<PositionEntity>();
+    bloc.add(const InitMap());
+    await gps.fixRequested.future.timeout(const Duration(seconds: 2));
+    final disabled = bloc.stream.firstWhere(
+      (state) => state.styleUrl == null && state.mapControlsOnLeft,
+    );
+    await preferences.store(
+      (await preferences.fetch()).copyWith(
+        mapTilesEnabled: false,
+        mapControlsOnLeft: true,
+      ),
+    );
+    await disabled.timeout(const Duration(seconds: 2));
+
+    final updates = <MapState>[];
+    final sub = bloc.stream.listen(updates.add);
+    addTearDown(sub.cancel);
+    final newFix = fixAt(start.add(const Duration(seconds: 1)));
+    final settled = bloc.stream.firstWhere(
+      (state) => state.userLocation == newFix && state.loadingStatus == null,
+    );
+    pending.complete(newFix);
+    await settled.timeout(const Duration(seconds: 2));
+    expect(updates.map((state) => state.styleUrl), everyElement(isNull));
+    expect(
+      updates.map((state) => state.mapControlsOnLeft),
+      everyElement(isTrue),
     );
   });
 
@@ -511,11 +644,18 @@ void main() {
   });
 }
 
+class _TilelessStyle extends GetMapStyleUrlUseCase {
+  _TilelessStyle(PreferencesRepository preferences)
+    : super(preferences: preferences);
+
+  @override
+  Future<String?> call() async => null;
+}
+
 /// Counts how often the style is resolved, which is what distinguishes a
 /// full re-init from the lighter refresh.
-class _CountingStyle extends GetMapStyleUrlUseCase {
-  _CountingStyle(PreferencesRepository preferences)
-    : super(preferences: preferences);
+class _CountingStyle extends _TilelessStyle {
+  _CountingStyle(super.preferences);
 
   int calls = 0;
 
@@ -523,5 +663,47 @@ class _CountingStyle extends GetMapStyleUrlUseCase {
   Future<String?> call() {
     calls++;
     return super.call();
+  }
+}
+
+class _PreferenceStyle extends GetMapStyleUrlUseCase {
+  _PreferenceStyle(this.preferences) : super(preferences: preferences);
+
+  final PreferencesRepository preferences;
+
+  @override
+  Future<String?> call() async => (await preferences.fetch()).mapTilesEnabled
+      ? 'https://example.com/style.json'
+      : null;
+}
+
+class _DeferredStyle extends _PreferenceStyle {
+  _DeferredStyle(super.preferences, this.firstCall);
+
+  final Future<String?> Function() firstCall;
+  bool _called = false;
+
+  @override
+  Future<String?> call() {
+    if (_called) return super.call();
+    _called = true;
+    return firstCall();
+  }
+}
+
+class _BlockingLocation extends FakeLocationRepository {
+  _BlockingLocation({required super.currentLocation});
+
+  Completer<PositionEntity>? pendingFix;
+  final fixRequested = Completer<void>();
+  int currentLocationCalls = 0;
+
+  @override
+  Future<PositionEntity> getCurrentLocation() {
+    currentLocationCalls++;
+    if (pendingFix != null && !fixRequested.isCompleted) {
+      fixRequested.complete();
+    }
+    return pendingFix?.future ?? super.getCurrentLocation();
   }
 }

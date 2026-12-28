@@ -397,9 +397,7 @@ at the connection level. **Relay failure is the normal case**, so:
   currency. Pay it for the addressable event only; a per-position PoW on battery
   is not worth it.
 
-Two defaults ship in the build configuration. Distributors can replace them with
-the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. There is
-no identity to authenticate with, so NIP-42 is not available to this feature.
+Two defaults ship in the build configuration. Distributors can replace them with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Identical entries after trimming whitespace are used only once, in first-occurrence order. There is no identity to authenticate with, so NIP-42 is not available to this feature.
 
 ## Boundaries in the app
 
@@ -421,16 +419,10 @@ no identity to authenticate with, so NIP-42 is not available to this feature.
   only moves earlier, so a second recording would leave the observer looking at
   the first one's figures forever. Following several recordings would require an
   activity identifier on the wire and a reset path in the viewer.
-- **One share follows exactly one recording, and says when it ends.** When the
-  bound recording stops — or the user stops sharing — the publisher sends a last
-  update carrying `f`, refreshes the snapshot so a late opener reads it too, and
-  only then closes the sockets. Tearing down first would cut that update in
-  flight. A leaked link therefore cannot stream a *later* recording, which is the
-  privacy property arming had to preserve.
+- **One share follows exactly one recording, and says when it ends.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. A relay's catch-up cannot overwrite that final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
 
-  One consequence worth stating: if the recording ends while a password is still
-  being derived, which takes seconds, the share does not fail. It stays armed and
-  will follow the next recording instead.
+  If a recording ends during password derivation, the share is cancelled without creating a link or contacting relays. This also applies if the recording started during derivation. A share only stays armed for a future recording if no recording began or was already running during derivation.
+- **An armed, active, or paused share expires after 12 hours.** The publisher does not wait for a GPS fix to stop, and checks the deadline before reconnecting in case the device slept through it. It does not attempt a final update after expiry.
 - **A production build must set `SHARE_VIEWER_URL`.** Without a canonical HTTPS
   viewer origin the live-share control is hidden rather than generating a broken
   or insecure link. HTTP is accepted only for loopback development URLs.

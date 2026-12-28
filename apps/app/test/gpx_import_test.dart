@@ -1,4 +1,6 @@
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:activity_profile/activity_profile.dart';
 import 'package:wall_clock/wall_clock.dart';
@@ -8,6 +10,31 @@ import 'package:activities/testing.dart';
 import 'package:activities/activities.dart';
 import 'package:furtive/app/locator.dart';
 import 'package:furtive/features/activities/import_activity_from_gpx_use_case.dart';
+
+class _GrowingGpxFile extends Fake implements File {
+  var readPastLimit = false;
+
+  @override
+  Uri get uri => Uri.file('/test.gpx');
+
+  @override
+  Future<int> length() async => 32;
+
+  @override
+  Future<String> readAsString({Encoding encoding = utf8}) async =>
+      '<gpx><trkpt lat="0" lon="0"/></gpx>';
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) async* {
+    final chunk = Uint8List(64 * 1024)..fillRange(0, 64 * 1024, 0x20);
+    for (var i = 0; i < 160; i++) {
+      yield chunk;
+    }
+    yield [0x20]; // The file grows one byte beyond 10 MiB during the read.
+    readPastLimit = true;
+    yield [0x20];
+  }
+}
 
 /// End-to-end test of ImportActivityFromGpxUseCase — exercises the real
 /// parse → segment-stitch → persist path against an in-memory database.
@@ -34,6 +61,114 @@ void main() {
     await f.writeAsString(body);
     return f;
   }
+
+  test(
+    'rejects oversized streamed bytes despite a small reported size',
+    () async {
+      final file = _GrowingGpxFile();
+
+      await expectLater(
+        ImportActivityFromGpxUseCase()(file),
+        throwsA(
+          isA<GpxParseError>().having(
+            (e) => e.message,
+            'message',
+            contains('too large'),
+          ),
+        ),
+      );
+      expect(file.readPastLimit, isFalse);
+      expect(await db.select(db.activities).get(), isEmpty);
+    },
+  );
+
+  test('malformed UTF-8 is reported as an invalid GPX file', () async {
+    final file = File('${tmp.path}/invalid.gpx');
+    await file.writeAsBytes([0xff]);
+
+    await expectLater(
+      ImportActivityFromGpxUseCase()(file),
+      throwsA(isA<GpxParseError>()),
+    );
+  });
+
+  test('trims and truncates metadata without splitting emoji', () async {
+    final namePrefix = '${'a' * 119}🚲';
+    final descriptionPrefix = '${'b' * 1999}🌄';
+    final file = await writeGpx('''
+<gpx>
+  <metadata><name>  ${namePrefix}x  </name><desc>  ${descriptionPrefix}y  </desc></metadata>
+  <trk><trkseg><trkpt lat="0" lon="0"/></trkseg></trk>
+</gpx>''');
+
+    final activity = await ImportActivityFromGpxUseCase()(file);
+    expect(activity.name, namePrefix);
+    expect(activity.description, descriptionPrefix);
+    final row = await db.select(db.activities).getSingle();
+    expect(row.name, namePrefix);
+    expect(row.description, descriptionPrefix);
+  });
+
+  test(
+    'rejects track and route elements above the default point cap',
+    () async {
+      expect(maxGpxTrackPoints, 200000);
+      final points = '<trkpt/>' * 200000;
+      final file = await writeGpx('''
+<gpx xmlns:x="http://www.topografix.com/GPX/1/1">
+  <trk><trkseg>$points</trkseg></trk>
+  <rte><x:rtept lat="0" lon="0"/></rte>
+</gpx>''');
+
+      await expectLater(
+        ImportActivityFromGpxUseCase()(file),
+        throwsA(
+          isA<GpxParseError>().having(
+            (e) => e.message,
+            'message',
+            contains('200000'),
+          ),
+        ),
+      );
+      expect(await db.select(db.activityPoints).get(), isEmpty);
+    },
+  );
+
+  test('rejects recursive segments that would duplicate points', () async {
+    final file = await writeGpx('''
+<gpx><trk><trkseg><trkseg>
+  <trkpt lat="0" lon="0"/>
+</trkseg></trkseg></trk></gpx>''');
+
+    await expectLater(
+      ImportActivityFromGpxUseCase()(file),
+      throwsA(
+        isA<GpxParseError>().having(
+          (e) => e.message,
+          'message',
+          contains('Nested <trkseg>'),
+        ),
+      ),
+    );
+    expect(await db.select(db.activityPoints).get(), isEmpty);
+  });
+
+  test('rejects excessively deep XML', () async {
+    final file = await writeGpx(
+      '<gpx>${'<extensions>' * 64}${'</extensions>' * 64}</gpx>',
+    );
+
+    await expectLater(
+      ImportActivityFromGpxUseCase()(file),
+      throwsA(
+        isA<GpxParseError>().having(
+          (e) => e.message,
+          'message',
+          contains('nesting is too deep'),
+        ),
+      ),
+    );
+  });
 
   test('single-segment import marks every point active', () async {
     final file = await writeGpx('''

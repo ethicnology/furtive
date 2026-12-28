@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:diagnostics/diagnostics.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:activities/activities.dart';
 import 'package:furtive/features/activities/widgets/share_card.dart';
@@ -36,7 +36,11 @@ class ShareActivityUseCase {
   /// exists to avoid in the first place). See docs/REVIEW-2026-07-FULL-APP.md M2.
   static const _filePrefix = 'furtive-share-';
 
-  Future<void> call(BuildContext context, ActivityEntity activity) async {
+  Future<void> call(
+    BuildContext context,
+    ActivityEntity activity, {
+    required bool Function() canPresent,
+  }) async {
     // Read everything needed from context before the first await below —
     // using a BuildContext across an async gap risks reading from a
     // since-disposed widget tree.
@@ -121,6 +125,14 @@ class ShareActivityUseCase {
           '$_filePrefix${activity.startedAt.millisecondsSinceEpoch}.png';
       final file = File(p.join(tmpDir.path, fileName));
       await file.writeAsBytes(byteData.buffer.asUint8List());
+      if (!canPresent()) {
+        try {
+          await file.delete();
+        } on FileSystemException {
+          // Never shared; if deletion fails, the next purge can retry.
+        }
+        return;
+      }
 
       // Modern API — Share.shareXFiles is deprecated as of share_plus v11.
       final summary = l10n.shareSummary(

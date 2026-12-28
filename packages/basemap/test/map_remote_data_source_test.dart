@@ -22,17 +22,18 @@ import 'package:logging/logging.dart';
 /// code no longer exists: the key is only ever placed in the one URL we build
 /// ourselves, so the guard is replaced by construction, which is stronger than
 /// a test. The residual risk moved rather than vanished — MapLibre Native now
-/// follows whatever hosts the style names (today protomaps.github.io for glyphs
-/// and sprites), and that fetching is no longer under Dart's control.
+/// follows whatever hosts the configured style names, and that fetching is no
+/// longer under Dart's control.
 ///
 /// What still matters here:
-///  * the tile opt-out and the keyless build must be hard stops, since every
+///  * the tile opt-out and a tileless build must be hard stops, since every
 ///    tile request discloses the viewport;
 ///  * an unusable style must degrade to the tileless map rather than leave a
 ///    silently blank one, because maplibre 0.3.5 reports no style-load failure;
 ///  * the key must never appear in an error or log line.
 void main() {
   const key = 'test-key';
+  const reservedKey = 'prefix&private-tail#plus+percent%';
   const base = 'https://tiles.example.com/styles/v5';
 
   /// Minimal style with the one field the validator insists on.
@@ -50,22 +51,21 @@ void main() {
         ],
   };
 
-  /// Serves [body] for any style URL, 404s everything else.
-  MapRemoteDataSource source(Object? body, {int status = 200}) =>
-      MapRemoteDataSource(
-        apiKey: key,
-        styleUrlBase: base,
-        clientFactory: () => MockClient((request) async {
-          final url = request.url.toString();
-          if (RegExp(r'/styles/v5/[a-z]+/[\w-]+\.json\?key=').hasMatch(url)) {
-            return http.Response(
-              body is String ? body : jsonEncode(body),
-              status,
-            );
-          }
-          return http.Response('not found', 404);
-        }),
-      );
+  MapRemoteDataSource source(
+    Object? body, {
+    int status = 200,
+    String apiKey = key,
+    String? styleUrlBase = base,
+    List<String>? requests,
+  }) => MapRemoteDataSource(
+    apiKey: apiKey,
+    styleUrlBase: styleUrlBase,
+    clientFactory: () => MockClient((request) async {
+      expect(request.method, 'GET');
+      requests?.add(request.url.toString());
+      return http.Response(body is String ? body : jsonEncode(body), status);
+    }),
+  );
 
   group('resolveMapLabelLanguage', () {
     test('an exactly supported tag is used as-is', () {
@@ -87,11 +87,14 @@ void main() {
       expect(resolveMapLabelLanguage('zh-TW'), 'zh-Hant');
       expect(resolveMapLabelLanguage('zh_HK'), 'zh-Hant');
       expect(resolveMapLabelLanguage('zh-MO'), 'zh-Hant');
+      expect(resolveMapLabelLanguage('zh-Hant-TW'), 'zh-Hant');
+      expect(resolveMapLabelLanguage('zh_Hant_HK'), 'zh-Hant');
+      expect(resolveMapLabelLanguage('zh-Hant-US'), 'zh-Hant');
+      expect(resolveMapLabelLanguage('zh-Hans-MO'), 'zh-Hant');
     });
 
     test('an unsupported language falls back to English', () {
-      // The app ships 26 UI locales; Protomaps supports 41 label languages, and
-      // the two sets are not the same. Armenian and Bengali are UI-only.
+      // The UI and map label language sets differ.
       expect(resolveMapLabelLanguage('hy'), 'en');
       expect(resolveMapLabelLanguage('bn'), 'en');
       expect(resolveMapLabelLanguage('xx-YY'), 'en');
@@ -99,47 +102,155 @@ void main() {
   });
 
   group('the tileless path', () {
-    test('no compiled-in key yields a null URL, not an exception', () async {
-      final ds = MapRemoteDataSource(apiKey: '', styleUrlBase: base);
-      expect(await ds.getStyleUrl(), isNull);
+    test('the keyless default honors the tile opt-out without HTTP', () async {
+      final ds = MapRemoteDataSource(
+        apiKey: '',
+        clientFactory: () => throw StateError('must not create an HTTP client'),
+      );
+      expect(await ds.getStyleUrl(tilesEnabled: false), isNull);
     });
 
-    test(
-      'a keyed build with the tile opt-out on behaves exactly like the keyless '
-      'build — no request is made at all',
-      () async {
-        var requests = 0;
-        final ds = MapRemoteDataSource(
-          apiKey: key,
-          styleUrlBase: base,
-          clientFactory: () => MockClient((_) async {
-            requests++;
-            return http.Response('{}', 200);
-          }),
-        );
-        expect(await ds.getStyleUrl(tilesEnabled: false), isNull);
-        expect(requests, 0, reason: 'the opt-out must be a hard stop');
-      },
-    );
+    test('a keyed custom host honors the tile opt-out without HTTP', () async {
+      final ds = MapRemoteDataSource(
+        apiKey: key,
+        styleUrlBase: base,
+        clientFactory: () => throw StateError('must not create an HTTP client'),
+      );
+      expect(await ds.getStyleUrl(tilesEnabled: false), isNull);
+    });
+
+    for (final disabled in ['none', ' NoNe ', '', ' \t ']) {
+      test(
+        'disabled style base "$disabled" returns null without HTTP',
+        () async {
+          final ds = MapRemoteDataSource(
+            apiKey: key,
+            styleUrlBase: disabled,
+            clientFactory: () =>
+                throw StateError('must not create an HTTP client'),
+          );
+          expect(await ds.getStyleUrl(), isNull);
+        },
+      );
+    }
   });
 
   group('URL resolution', () {
+    test('the default serves a keyless style', () async {
+      const expected = 'https://maps.bullbitcoin.com/styles/light/en.json';
+      final requests = <String>[];
+      final ds = MapRemoteDataSource(
+        apiKey: '',
+        clientFactory: () => MockClient((request) async {
+          requests.add(request.url.toString());
+          return http.Response(jsonEncode(style()), 200);
+        }),
+      );
+      expect(await ds.getStyleUrl(userLocaleTag: 'en'), expected);
+      expect(requests, [expected]);
+    });
+
+    test(
+      'the default maps all stored themes to the two selectable ones',
+      () async {
+        expect(selectableMapThemes(), [
+          MapThemeEntity.light,
+          MapThemeEntity.dark,
+        ]);
+        final ds = source(style(), apiKey: '', styleUrlBase: null);
+        for (final (stored, effective) in [
+          (MapThemeEntity.light, MapThemeEntity.light),
+          (MapThemeEntity.dark, MapThemeEntity.dark),
+          (MapThemeEntity.white, MapThemeEntity.light),
+          (MapThemeEntity.grayscale, MapThemeEntity.dark),
+          (MapThemeEntity.black, MapThemeEntity.dark),
+        ]) {
+          expect(normalizeSelectableMapTheme(stored), effective);
+          expect(
+            await ds.getStyleUrl(theme: stored, userLocaleTag: 'en'),
+            '$defaultBasemapStyleUrlBase/${effective.name}/en.json',
+          );
+        }
+      },
+    );
+
+    test(
+      'the default clamps label languages to those actually served',
+      () async {
+        expect(bullMapStyleLabelLanguages, hasLength(19));
+        final ds = source(style(), apiKey: '', styleUrlBase: null);
+        for (final (tag, path) in [
+          ('ja', 'en'),
+          ('zh-Hant', 'en'),
+          ('zh-Hant-TW', 'en'),
+          ('fr', 'fr'),
+          ('zh', 'zh-Hans'),
+        ]) {
+          expect(
+            await ds.getStyleUrl(userLocaleTag: tag),
+            '$defaultBasemapStyleUrlBase/light/$path.json',
+          );
+        }
+      },
+    );
+
+    test('the default never sends or logs a supplied API key', () async {
+      final records = <LogRecord>[];
+      final subscription = Logger.root.onRecord.listen(records.add);
+      addTearDown(subscription.cancel);
+      final requests = <String>[];
+      const expected = '$defaultBasemapStyleUrlBase/dark/en.json';
+      final ds = source(
+        style(),
+        apiKey: reservedKey,
+        styleUrlBase: ' $defaultBasemapStyleUrlBase/// ',
+        requests: requests,
+      );
+      expect(
+        await ds.getStyleUrl(theme: MapThemeEntity.black, userLocaleTag: 'en'),
+        expected,
+      );
+      expect(requests, [expected]);
+      expect(
+        records
+            .where((record) => record.level == Level.WARNING)
+            .map((r) => r.message),
+        contains(contains('ignoring PROTOMAPS_KEY for the default basemap')),
+      );
+      expect(
+        records.map((record) => record.message).join('\n'),
+        isNot(contains('private-tail')),
+      );
+    });
+
     test('a valid style yields the URL the renderer should load', () async {
       final url = await source(style()).getStyleUrl();
       expect(url, '$base/light/en.json?key=$key');
     });
 
-    test('the theme selects the Protomaps flavour', () async {
-      // The five MapThemeEntity values are named after Protomaps' flavours
-      // precisely so this stays a name substitution rather than a lookup table.
-      for (final theme in MapThemeEntity.values) {
-        expect(
-          await source(style()).getStyleUrl(theme: theme),
-          '$base/${theme.name}/en.json?key=$key',
-          reason: 'flavour ${theme.name}',
-        );
-      }
-    });
+    test(
+      'keyless and keyed custom hosts preserve every theme flavor',
+      () async {
+        expect(selectableMapThemes(styleUrlBase: base), MapThemeEntity.values);
+        for (final apiKey in ['', key]) {
+          final query = apiKey.isEmpty ? '' : '?key=$apiKey';
+          final requests = <String>[];
+          final ds = source(style(), apiKey: apiKey, requests: requests);
+          for (final theme in MapThemeEntity.values) {
+            expect(
+              normalizeSelectableMapTheme(theme, styleUrlBase: base),
+              theme,
+            );
+            final expected = '$base/${theme.name}/zh-Hant.json$query';
+            expect(
+              await ds.getStyleUrl(theme: theme, userLocaleTag: 'zh-Hant-TW'),
+              expected,
+            );
+            expect(requests.last, expected);
+          }
+        }
+      },
+    );
 
     test('the resolved language lands in the path', () async {
       expect(
@@ -153,6 +264,48 @@ void main() {
       // gates the style on the key, so stripping it would blank the map.
       final url = await source(style()).getStyleUrl();
       expect(url, contains('key=$key'));
+    });
+
+    test('reserved characters stay within the one key query value', () async {
+      final requests = <String>[];
+      final url = await source(
+        style(),
+        apiKey: reservedKey,
+        requests: requests,
+      ).getStyleUrl(userLocaleTag: 'en');
+
+      final uri = Uri.parse(url!);
+      expect(uri.path, '/styles/v5/light/en.json');
+      expect(uri.queryParameters, {'key': reservedKey});
+      expect(uri.hasFragment, isFalse);
+      expect(requests, [url]);
+    });
+
+    test('the style path is appended before any custom base query', () async {
+      final url = await source(
+        style(),
+        apiKey: reservedKey,
+        styleUrlBase: '$base/?variant=a&variant=b/',
+      ).getStyleUrl(userLocaleTag: 'en');
+
+      final uri = Uri.parse(url!);
+      expect(uri.path, '/styles/v5/light/en.json');
+      expect(uri.queryParametersAll, {
+        'variant': ['a', 'b/'],
+        'key': [reservedKey],
+      });
+    });
+
+    test('the default host is keyless even with a custom base path', () async {
+      final requests = <String>[];
+      await source(
+        style(),
+        apiKey: reservedKey,
+        styleUrlBase: '$defaultBasemapStyleUrlBase/v5',
+        requests: requests,
+      ).getStyleUrl(userLocaleTag: 'en');
+
+      expect(requests, ['$defaultBasemapStyleUrlBase/v5/light/en.json']);
     });
   });
 
@@ -168,6 +321,33 @@ void main() {
               .having((e) => e, 'message', contains('500'))
               .having((e) => e, 'message', isNot(contains(key)))
               .having((e) => e, 'message', contains('key=***')),
+        ),
+      );
+    });
+
+    test('an HTTP error never leaks a reserved-character key suffix', () async {
+      await expectLater(
+        source(style(), status: 500, apiKey: reservedKey).getStyleUrl(),
+        throwsA(
+          isA<String>()
+              .having((e) => e, 'message', contains('500'))
+              .having((e) => e, 'message', contains('key=***'))
+              .having((e) => e, 'message', isNot(contains('private-tail'))),
+        ),
+      );
+    });
+
+    test('malformed JSON reflecting the key does not expose it', () async {
+      await expectLater(
+        source(
+          '<html>invalid: $reservedKey</html>',
+          apiKey: reservedKey,
+        ).getStyleUrl(),
+        throwsA(
+          predicate<Object>(
+            (e) => !e.toString().contains('private-tail'),
+            'no API key suffix in the message',
+          ),
         ),
       );
     });
@@ -201,23 +381,26 @@ void main() {
       );
     });
 
-    test('an outage yields the URL unvalidated rather than no map', () async {
-      // The renderer keeps the style and the tiles it already fetched. A flat
-      // network outage must therefore not be turned into a tileless map: the
-      // map the user already has is on the device, and refusing the URL is
-      // what throws it away. Measured on a device: with tiles freshly cached
-      // and the network cut, the map drew nothing because this threw.
-      final source = MapRemoteDataSource(
-        apiKey: key,
-        styleUrlBase: base,
-        clientFactory: () => MockClient((request) async {
-          throw http.ClientException('Failed host lookup', request.url);
-        }),
-      );
-      final url = await source.getStyleUrl();
-      expect(url, isNotNull);
-      expect(url, contains('key=$key'));
-    });
+    test(
+      'an outage yields the default keyless URL rather than no map',
+      () async {
+        // The renderer keeps the style and the tiles it already fetched. A flat
+        // network outage must therefore not be turned into a tileless map: the
+        // map the user already has is on the device, and refusing the URL is
+        // what throws it away. Measured on a device: with tiles freshly cached
+        // and the network cut, the map drew nothing because this threw.
+        final ds = MapRemoteDataSource(
+          apiKey: '',
+          clientFactory: () => MockClient((request) async {
+            throw http.ClientException('Failed host lookup', request.url);
+          }),
+        );
+        expect(
+          await ds.getStyleUrl(userLocaleTag: 'en'),
+          '$defaultBasemapStyleUrlBase/light/en.json',
+        );
+      },
+    );
 
     test(
       'an outage is logged without the key, since it no longer throws',
@@ -245,6 +428,32 @@ void main() {
         expect(records, isNotEmpty);
         expect(records.join('\n'), isNot(contains(key)));
         expect(records.join('\n'), contains('key=***'));
+      },
+    );
+
+    test(
+      'outage logs redact the full key in URLs and exception text',
+      () async {
+        final records = <String>[];
+        final subscription = Logger.root.onRecord.listen(
+          (record) => records.add(record.message),
+        );
+        addTearDown(subscription.cancel);
+        final ds = MapRemoteDataSource(
+          apiKey: reservedKey,
+          styleUrlBase: base,
+          clientFactory: () => MockClient((request) async {
+            throw http.ClientException(
+              'Failed host lookup ($reservedKey)',
+              request.url,
+            );
+          }),
+        );
+
+        await ds.getStyleUrl();
+        expect(records.join('\n'), contains('Failed host lookup'));
+        expect(records.join('\n'), contains('key=***'));
+        expect(records.join('\n'), isNot(contains('private-tail')));
       },
     );
 
