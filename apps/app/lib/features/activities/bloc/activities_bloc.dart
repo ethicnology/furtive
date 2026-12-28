@@ -147,7 +147,8 @@ class ActivitiesBloc extends Bloc<ActivitiesEvent, ActivitiesState> {
   ) async {
     emit(state.copyWith(isLoading: true, error: null));
     try {
-      await _activities.delete(event.activityId);
+      final deleted = await _activities.delete(event.activityId);
+      event.completion?.complete(deleted);
       final activities = await _load();
       emit(
         state.copyWith(
@@ -156,16 +157,17 @@ class ActivitiesBloc extends Bloc<ActivitiesEvent, ActivitiesState> {
           hasMore: activities.length == kActivitiesPageSize,
         ),
       );
-      event.completion?.complete();
     } catch (e, s) {
       logs.severe('$DeleteActivity: $e');
+      final completion = event.completion;
+      final reportInState = completion == null || completion.isCompleted;
       emit(
         state.copyWith(
-          error: event.completion == null ? AppError(e.toString()) : null,
+          error: reportInState ? AppError(e.toString()) : null,
           isLoading: false,
         ),
       );
-      event.completion?.completeError(e, s);
+      if (!reportInState) completion.completeError(e, s);
     }
   }
 
@@ -180,7 +182,7 @@ class ActivitiesBloc extends Bloc<ActivitiesEvent, ActivitiesState> {
   ) async {
     emit(state.copyWith(isLoading: true, error: null));
     try {
-      await _activities.store(event.activity);
+      await _activities.restore(event.activity, aggregates: event.aggregates);
       final activities = await _load();
       emit(
         state.copyWith(

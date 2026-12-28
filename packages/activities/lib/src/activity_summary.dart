@@ -1,5 +1,7 @@
 import 'activity_entity.dart' show formatPace;
 
+typedef ActivityAggregates = ({double distanceMeters, int durationMs});
+
 /// Lightweight row for the activities list: the displayed stats only, with no
 /// GPS points loaded. Distance/duration come from the denormalised columns on
 /// the activities table (see ActivityLocalDataSource.fetchSummaries), so the

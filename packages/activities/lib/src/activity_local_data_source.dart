@@ -97,16 +97,21 @@ class ActivityLocalDataSource {
     );
   }
 
-  Future<void> store(ActivityModel activity) async {
+  Future<void> store(
+    ActivityModel activity, {
+    ActivityAggregates? restoredAggregates,
+  }) async {
     // One transaction so a crash between the header insert and the point batch
     // can't leave a pointless header row (matters most for a large GPX import).
     // Completed/imported activities (stoppedAt set) store real aggregates.
     // A just-started recording stores the -1 sentinel until its first fix.
     // RecordingBloc writes live aggregates after every accepted fix, keeping the
     // activities list summary-only even while a long recording is in progress.
-    final agg = activity.stoppedAt != null
-        ? _aggregates(activity.points)
-        : (distanceMeters: -1.0, durationMs: -1);
+    final agg =
+        restoredAggregates ??
+        (activity.stoppedAt != null
+            ? _aggregates(activity.points)
+            : (distanceMeters: -1.0, durationMs: -1));
     await db.transaction(() async {
       await db
           .into(db.activities)
@@ -369,14 +374,17 @@ class ActivityLocalDataSource {
     )..where((t) => t.id.equals(activityId))).getSingleOrNull();
     if (activity == null) throw AppError('Activity not found');
 
-    final points =
-        await (db.select(db.activityPoints)
-              ..where((t) => t.activityId.equals(activityId))
-              ..orderBy([(t) => OrderingTerm.asc(t.id)]))
-            .get();
-
-    return ActivityModel.fromDatabase(activity, points);
+    return ActivityModel.fromDatabase(
+      activity,
+      await _fetchPointRows(activityId),
+    );
   }
+
+  Future<List<ActivityPointsRow>> _fetchPointRows(String activityId) =>
+      (db.select(db.activityPoints)
+            ..where((t) => t.activityId.equals(activityId))
+            ..orderBy([(t) => OrderingTerm.asc(t.id)]))
+          .get();
 
   /// Lightweight list query: activities only (no point join), newest first,
   /// using the idx_activities_started_at index. Reads the denormalised
@@ -463,16 +471,21 @@ class ActivityLocalDataSource {
     if (updated == 0) throw AppError('Activity not found');
   }
 
-  Future<void> delete(String activityId) async {
-    // The foreign key cascades when SQLite deletes the activity. Keep the
-    // explicit child and parent deletes in one transaction for atomicity.
-    await db.transaction(() async {
+  Future<({ActivityModel activity, ActivityAggregates aggregates})> delete(
+    String activityId,
+  ) {
+    // Read exactly what Undo will restore in the same transaction as deletion.
+    return db.transaction(() async {
       final activity = await (db.select(
         db.activities,
       )..where((t) => t.id.equals(activityId))).getSingleOrNull();
 
       if (activity == null) throw AppError('Activity not found');
       if (activity.stoppedAt == null) throw const OngoingActivityDeleteError();
+      final snapshot = ActivityModel.fromDatabase(
+        activity,
+        await _fetchPointRows(activityId),
+      );
 
       await (db.delete(
         db.activityPoints,
@@ -481,6 +494,13 @@ class ActivityLocalDataSource {
       await (db.delete(
         db.activities,
       )..where((t) => t.id.equals(activityId))).go();
+      return (
+        activity: snapshot,
+        aggregates: (
+          distanceMeters: activity.distanceMeters,
+          durationMs: activity.activeDurationMs,
+        ),
+      );
     });
   }
 }
