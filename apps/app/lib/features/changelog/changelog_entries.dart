@@ -27,7 +27,10 @@ List<ChangelogRelease> changelogReleases(AppLocalizations l10n) => [
       l10n.changelogV150TilesOptOut,
       l10n.changelogV150LockScreen,
       l10n.changelogV150LiveShare,
+      l10n.changelogV150Directions,
+      l10n.changelogV150Pause,
       l10n.changelogV150PrivacyStorage,
+      l10n.changelogV150Reliability,
     ],
   ),
   ChangelogRelease(

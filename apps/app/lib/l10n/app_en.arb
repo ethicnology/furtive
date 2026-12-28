@@ -271,9 +271,21 @@
   "@changelogV150LiveShare": {
     "description": "What’s new in 1.5.0: cancelling a pending live share and viewing its track with the map off."
   },
+  "changelogV150Directions": "People following your live share can tap Directions on Android or iOS to open your last known position in their maps app.",
+  "@changelogV150Directions": {
+    "description": "What’s new in 1.5.0: the mobile live-share viewer’s Directions button opens a maps app. Its on-screen label is in English."
+  },
+  "changelogV150Pause": "While you pause, a live share stays at your last active position instead of following you.",
+  "@changelogV150Pause": {
+    "description": "What’s new in 1.5.0: live sharing holds the last active position while recording is paused."
+  },
   "changelogV150PrivacyStorage": "iOS backups leave out recordings, logs and offline maps. Deleting an activity clears its data from the database, and GPX imports have size limits.",
   "@changelogV150PrivacyStorage": {
     "description": "What’s new in 1.5.0: iOS backup exclusions, activity deletion and GPX import limits."
+  },
+  "changelogV150Reliability": "Fixed: offline map downloads could stop without a message, and an ended live share could look as if it were still running.",
+  "@changelogV150Reliability": {
+    "description": "What’s new in 1.5.0: offline download failures are reported and ended live shares are shown more reliably."
   },
   "prefThemeLight": "Light",
   "prefThemeDark": "Dark",
