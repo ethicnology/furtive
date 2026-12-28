@@ -41,8 +41,7 @@ The Obtainium button opens on a device with [Obtainium](https://github.com/Imran
 - `PROTOMAPS_KEY` — optional key for a custom `PROTOMAPS_URL`; not sent to the default style base. A key compiled into a mobile app can be extracted from the published APK.
 - `SHARE_VIEWER_URL` — canonical HTTPS base URL of the deployed live viewer.
   Defaults to `https://furtive.ethicnology.com/share/`.
-- `SHARE_RELAYS` — optional comma-separated `wss://` relay list. Defaults to
-  `nos.lol` and `relay.primal.net`.
+- `SHARE_RELAYS` — optional comma-separated relay list. Defaults, in order, to `wss://relay.primal.net`, `wss://nostr.hifish.org`, and `wss://nostr.data.haus`. Existing links keep the relay list they were created with.
 
 Turn off **Map tiles** in Preferences to use the map without style or tile requests. Recording and track display still work on a blank canvas.
 

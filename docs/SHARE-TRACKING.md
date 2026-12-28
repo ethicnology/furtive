@@ -39,8 +39,9 @@ right and the code is a bug.
 - **Expiry does not revoke anything.** The observer holds the key; everything
   already received is theirs forever. Expiry means exactly one thing: *the phone
   stops publishing*. NIP-40 `expiration` is sent as hygiene, and relays "MAY
-  persist [expired events] indefinitely" per the NIP itself. Never present it as
-  a security control.
+  persist [expired events] indefinitely" per the NIP itself. In testing, some
+  relays still served events about a minute after expiry. Never present it as a
+  security control.
 - **Revocation is: stop sharing, then issue a new link.** There is no way to
   claw back a key that has been handed out.
 - **The relay learns metadata and may correlate shares.** It sees IP addresses,
@@ -89,8 +90,7 @@ for every observer.
 The relay list travels **in the link** rather than being a viewer default. A
 share published to a self-hosted relay must be readable by someone whose viewer
 has never heard of it, and defaults that drift over time must not silently break
-old links. Measured with two relays: a 123-character fragment, 150 characters of
-URI including the host — comfortably QR-friendly.
+old links.
 
 ### Key derivation
 
@@ -170,15 +170,15 @@ computed, so the viewer cannot subscribe, let alone decrypt.
 
 | | Kind | Stored by relays | Cadence |
 |---|---|---|---|
-| Live positions | `22222` (ephemeral) | no, by design (NIP-01) | one event per 10 s |
-| Recent history | `32222` (addressable) | latest snapshot only, per `(kind, pubkey, d)` | refreshed every 30 s |
+| Live positions | `22222` (ephemeral) | not intended for storage (NIP-01); retention varies | one event per 10 s |
+| Recent history | `32222` (addressable) | latest snapshot, per `(kind, pubkey, d)` | refreshed every 30 s |
 
-Ephemeral events are not retained, so an observer opening the link mid-run would
-otherwise see a blank map until the next fix. The addressable event is what they
-bootstrap from. It contains at most 60 sampled updates — ten minutes at the live
+An observer opening the link mid-run cannot rely on relays replaying ephemeral
+events. The addressable event is what they bootstrap from. It contains at most
+60 sampled updates — ten minutes at the live
 cadence — and is padded to a fixed 12,288-character plaintext envelope so its
-size does not disclose how long the share has been running. It is the one piece
-of the design that deliberately leaves recent route data at rest on a relay,
+size does not disclose how long the share has been running. It deliberately
+leaves recent route data at rest on a relay,
 which is why it carries the same NIP-40 expiration.
 
 Both kinds were checked against the **machine-readable registry**
@@ -224,8 +224,9 @@ it omits it, which a newer viewer reads as "still running". What that rule
 forbids is changing an existing spelling, not adding an optional field.
 
 Totals travel rather than being recomputed: a viewer only ever sees a sampled
-subset of the track — ephemeral events it missed are gone — so summing what it
-received would under-report distance and disagree with the recorder's own screen.
+subset of the track — missed ephemeral events may not be replayed — so summing
+what it received would under-report distance and disagree with the recorder's
+own screen.
 
 There is no sequence number. Relays may deliver out of order, and the observer
 sorts by `t` regardless, since it has to merge the addressable bootstrap event
@@ -343,8 +344,8 @@ nothing and WebGL is not an acceptable prerequisite.
 
 **The one-point bootstrap was rejected.** Measured against a
 publisher that had been running for an hour and had pushed over 1800 positions:
-a viewer opening the link received **2**. That is the ephemeral design working as
-specified — relays do not retain kind 22222 — but the effect is a product defect
+a viewer opening the link received **2**. Replay of ephemeral events is not
+guaranteed, which is a problem
 for a feature whose point is watching someone move. The addressable bootstrap now
 carries the most recent 60 sampled updates, and the threat model says plainly
 that this leaves up to ten minutes of encrypted route data at rest on a relay.
@@ -397,7 +398,9 @@ at the connection level. **Relay failure is the normal case**, so:
   currency. Pay it for the addressable event only; a per-position PoW on battery
   is not worth it.
 
-Two defaults ship in the build configuration. Distributors can replace them with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Identical entries after trimming whitespace are used only once, in first-occurrence order. The publisher and viewer ignore NIP-42 `AUTH` challenges without authenticating. A challenge does not count as service in the viewer; a permanent refusal is handled only from a rejected `OK` for the publisher or a `CLOSED` subscription for the viewer.
+The defaults are `wss://relay.primal.net`, `wss://nostr.hifish.org`, and `wss://nostr.data.haus`, in that order: three independent operators that do not require authentication for sharing. This replaces `nos.lol`, which caps daily writes per IP; each added relay costs about 2.3 MB/hour of upload while sharing and sees both the publisher’s and the viewer’s IP addresses.
+
+Distributors can replace the defaults with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Existing links keep their own relay list. Identical entries after trimming whitespace are used only once, in first-occurrence order. The publisher and viewer ignore NIP-42 `AUTH` challenges without authenticating. A challenge does not count as service in the viewer; a permanent refusal is handled only from a rejected `OK` for the publisher or a `CLOSED` subscription for the viewer.
 
 ## Boundaries in the app
 
