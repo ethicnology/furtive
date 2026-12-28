@@ -15,12 +15,26 @@ const pending = new Map();
 let profile, server, browser, origin, id = 0;
 
 // The packaged page, Leaflet and event validation all run unmodified. Only the
-// transport and visibility clock are controlled, so races are repeatable.
+// transport, visibility clock and first retry timer are controlled.
 function stubBrowser(events) {
   let hidden = false;
   let clockOffset = 0;
   let renewOnEvent;
   const sockets = [];
+  const retries = new Map();
+  const setTimer = window.setTimeout.bind(window);
+  const clearTimer = window.clearTimeout.bind(window);
+  let retryClockEnabled = false;
+  let nextRetryId = 0;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (!retryClockEnabled || delay !== 1000) return setTimer(callback, delay, ...args);
+    const id = --nextRetryId;
+    retries.set(id, () => callback(...args));
+    return id;
+  };
+  window.clearTimeout = id => {
+    if (!retries.delete(id)) clearTimer(id);
+  };
   const monotonic = performance.now.bind(performance);
   performance.now = () => monotonic() + clockOffset;
   Object.defineProperty(document, 'hidden', { get: () => hidden });
@@ -73,7 +87,16 @@ function stubBrowser(events) {
     }
   };
   window.fixture = {
-    sockets, visibility, beforeUnload: 0,
+    sockets, visibility, retries, beforeUnload: 0,
+    disconnect() {
+      retryClockEnabled = true;
+      sockets.at(-1).close();
+    },
+    fireRetries() {
+      const callbacks = [...retries.values()];
+      retries.clear();
+      for (const callback of callbacks) callback();
+    },
     renewWhileValidating(index) {
       visibility(true);
       renewOnEvent = events[index].id;
@@ -184,6 +207,9 @@ async function open(t) {
   const touch = (type, x, y) => c('Input.dispatchTouchEvent',
     { type, touchPoints: type === 'touchEnd' ? [] : [{ x, y }] });
   await c('Page.enable');
+  if (process.env.VIEWER_TEST_CPU_RATE) {
+    await c('Emulation.setCPUThrottlingRate', { rate: Number(process.env.VIEWER_TEST_CPU_RATE) });
+  }
   await resize(360, 640);
   await c('Emulation.setTouchEmulationEnabled', { enabled: true });
   await c('Emulation.setUserAgentOverride', {
@@ -259,7 +285,7 @@ test('directions follows the sorted marker, survives geo tap and respects manual
   await until(() => evaluate('fixture.sockets[0].readyState === 3'), 'real pagehide cleans up the session');
 });
 
-test('renewal preserves an admitted ephemeral final update and ignores the old socket', { timeout: 15000 }, async t => {
+test('renewal preserves an admitted ephemeral update and ignores the old socket', { timeout: 15000 }, async t => {
   const { evaluate, matches } = await open(t);
   await evaluate('fixture.renewWhileValidating(1)');
   await until(() => evaluate('fixture.sockets[1]?.requests === 1'), 'one replacement subscription');
@@ -274,20 +300,32 @@ test('renewal preserves an admitted ephemeral final update and ignores the old s
   assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
 });
 
+test('an admitted terminal update survives renewal and prevents a later refresh', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t);
+  await evaluate('fixture.renewWhileValidating(6)');
+  await until(() => evaluate('fixture.sockets[1]?.requests === 1'), 'one replacement subscription before end');
+  await until(() => matches(6), 'Directions still targets the final point');
+  assert.equal(await evaluate("document.querySelector('#freshness').textContent"), 'ENDED');
+  await evaluate(`(() => {
+    fixture.visibility(true);
+    fixture.visibility(false, 16000);
+  })()`);
+  assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
+  assert.ok(await matches(6), 'a later foreground leaves the final destination intact');
+});
+
 test('foreground does not interrupt retry backoff after disconnection', { timeout: 15000 }, async t => {
   const { evaluate } = await open(t);
-  const opened = await evaluate(`(() => {
-    fixture.sockets[0].close();
-    return true;
-  })()`);
-  assert.ok(opened);
-  await until(() => evaluate("document.querySelector('#relays').textContent === '0/1 relays'"), 'socket is disconnected');
+  await evaluate('fixture.disconnect()');
+  await until(() => evaluate('fixture.retries.size === 1'), 'disconnection scheduled a retry');
   const count = await evaluate(`(() => {
     fixture.visibility(true);
     fixture.visibility(false, 16000);
     return fixture.sockets.length;
   })()`);
   assert.equal(count, 1, 'visibility bypassed the pending backoff');
+  assert.equal(await evaluate('fixture.retries.size'), 1, 'foreground canceled the scheduled retry');
+  await evaluate('fixture.fireRetries()');
   await until(() => evaluate('fixture.sockets[1]?.requests === 1'), 'pending retry was not preserved');
   assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
 });

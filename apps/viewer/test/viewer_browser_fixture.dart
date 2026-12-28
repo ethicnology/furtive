@@ -65,7 +65,7 @@ Future<Map<String, Object>> _fixture(String origin) async {
     now: now,
   );
   final events = <Object?>[];
-  for (var i = 0; i < 6; i++) {
+  for (var i = 0; i <= 6; i++) {
     final update = ShareUpdate(
       position: SharePosition(
         time: now.subtract(Duration(seconds: 4 - i)),
@@ -76,6 +76,7 @@ Future<Map<String, Object>> _fixture(String origin) async {
       startedAt: now.subtract(const Duration(minutes: 2)),
       distanceMeters: 100.0 * (i + 1),
       elapsed: const Duration(minutes: 2),
+      finished: i == 6,
     );
     final event = Event.from(
       kind: shareLiveKind,
