@@ -116,7 +116,11 @@ class LockScreenNavigation extends NavigatorObserver
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state != AppLifecycleState.resumed) _clearMessages();
+    if (state == AppLifecycleState.resumed) return;
+    // The notification shade can briefly take focus without hiding the
+    // activity. Keep Undo away from the map, which can cover the keyguard.
+    if (state == AppLifecycleState.inactive && !_mapOnly) return;
+    _clearMessages();
   }
 
   void dispose() => WidgetsBinding.instance.removeObserver(this);
