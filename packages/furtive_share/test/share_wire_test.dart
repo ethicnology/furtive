@@ -93,6 +93,74 @@ void main() {
   });
 
   group('outbound validation', () {
+    ShareUpdate sensorUpdate({
+      double? elevation = -112.12345678901234,
+      double? accuracy = 12.123456789012344,
+      bool finished = true,
+    }) => ShareUpdate(
+      position: SharePosition(
+        time: at,
+        latitude: -37.123456789012344,
+        longitude: -122.12345678901235,
+        elevation: elevation,
+        accuracy: accuracy,
+        status: SharePointStatus.active,
+      ),
+      startedAt: at.subtract(const Duration(hours: 12)),
+      distanceMeters: 34567.123456789012,
+      elapsed: const Duration(hours: 11),
+      finished: finished,
+    );
+
+    test('full-precision sensor readings fit a terminal update', () {
+      final raw = sensorUpdate().encode();
+      expect(raw, hasLength(192));
+      final decoded = ShareUpdate.decode(raw);
+      expect(
+        decoded.position.latitude,
+        closeTo(-37.123456789012344, 0.00000005),
+      );
+      expect(
+        decoded.position.longitude,
+        closeTo(-122.12345678901235, 0.00000005),
+      );
+      expect(decoded.position.elevation, closeTo(-112.12345678901234, 0.005));
+      expect(decoded.position.accuracy, closeTo(12.123456789012344, 0.005));
+      expect(decoded.distanceMeters, closeTo(34567.123456789012, 0.005));
+      expect(decoded.finished, isTrue);
+    });
+
+    test('invalid optional sensor data does not lose a fix or snapshot', () {
+      final bad = [
+        sensorUpdate(elevation: double.nan, accuracy: -1, finished: false),
+        sensorUpdate(elevation: 50000, accuracy: double.infinity),
+      ];
+      void check(ShareUpdate decoded) {
+        expect(decoded.position.elevation, isNull);
+        expect(decoded.position.accuracy, isNull);
+        expect(decoded.position.time, at);
+      }
+
+      for (final sample in bad) {
+        check(ShareUpdate.decode(sample.encode()));
+      }
+      ShareSnapshot.decode(ShareSnapshot(bad).encode()).updates.forEach(check);
+    });
+
+    test('a full worst-case history fits the snapshot envelope', () {
+      final worst = sensorUpdate(
+        elevation: -499.12345678901234,
+        accuracy: 99999.12345678901,
+      );
+      final raw = ShareSnapshot(
+        List.filled(ShareSnapshot.maxUpdates, worst),
+      ).encode();
+      expect(raw, hasLength(12288));
+      final decoded = ShareSnapshot.decode(raw);
+      expect(decoded.updates, hasLength(60));
+      expect(decoded.updates.every((sample) => sample.finished), isTrue);
+    });
+
     test('refuses values the viewer would reject', () {
       final invalid = ShareUpdate(
         position: SharePosition(
@@ -156,10 +224,7 @@ void main() {
     });
 
     test('padding still applies at the worst case the bounds allow', () {
-      // The leak comes back the moment a payload outgrows the padding target, and
-      // it comes back silently. Measured worst case is 163 characters against a
-      // 185-character budget, every optional present and the share ending; this
-      // fails if a new field eats the remaining 22.
+      // Every optional is present near its bound, and the share is ending.
       final worst = ShareUpdate(
         position: SharePosition(
           time: DateTime.utc(2100),
@@ -176,7 +241,7 @@ void main() {
       );
 
       expect(worst.encode().length, 192);
-      expect(ShareUpdate.decode(worst.encode()).distanceMeters, 40074999.99999);
+      expect(ShareUpdate.decode(worst.encode()).distanceMeters, 40075000);
     });
   });
 

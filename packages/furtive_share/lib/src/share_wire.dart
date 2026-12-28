@@ -88,14 +88,18 @@ class SharePosition {
   /// implying a precision nobody measured.
   final double? accuracy;
 
-  Map<String, Object?> toJson() => {
-    't': time.toUtc().millisecondsSinceEpoch,
-    'y': latitude,
-    'x': longitude,
-    's': status.wire,
-    if (elevation != null) 'e': elevation,
-    if (accuracy != null) 'a': accuracy,
-  };
+  Map<String, Object?> toJson() {
+    final e = _boundedOptional(elevation, min: -500, max: 20000);
+    final a = _boundedOptional(accuracy, min: 0, max: 100000);
+    return {
+      't': time.toUtc().millisecondsSinceEpoch,
+      'y': _rounded(latitude, 7),
+      'x': _rounded(longitude, 7),
+      's': status.wire,
+      if (e != null) 'e': _rounded(e, 2),
+      if (a != null) 'a': _rounded(a, 2),
+    };
+  }
 
   void validate() {
     final millis = time.toUtc().millisecondsSinceEpoch;
@@ -104,12 +108,7 @@ class SharePosition {
     }
     _validateFinite(latitude, 'latitude', min: -90, max: 90);
     _validateFinite(longitude, 'longitude', min: -180, max: 180);
-    if (elevation != null) {
-      _validateFinite(elevation!, 'elevation', min: -500, max: 20000);
-    }
-    if (accuracy != null) {
-      _validateFinite(accuracy!, 'accuracy', min: 0, max: 100000);
-    }
+    // Invalid optional sensor values are omitted when serializing.
   }
 
   static SharePosition fromJson(Map<String, Object?> json) => SharePosition(
@@ -184,7 +183,7 @@ class ShareUpdate {
     'v': 1,
     'p': position.toJson(),
     'b': startedAt.toUtc().millisecondsSinceEpoch,
-    'd': distanceMeters,
+    'd': _rounded(distanceMeters, 2),
     'el': elapsed.inSeconds,
     // Omitted while false, which is every update but the last one. The padding
     // hides the resulting length difference, so this costs an observer nothing.
@@ -222,18 +221,16 @@ class ShareUpdate {
   /// [decode] already ignores along with any other key it does not recognise.
   String encode() {
     validate();
-    final base = jsonEncode(_toJson());
+    final body = _toJson();
+    final base = jsonEncode(body);
     // The exact cost of adding `,"z":""` to the object.
     const overhead = 7;
     final filler = _paddedPlaintextLength - base.length - overhead;
-    // A payload longer than the target is not padded rather than truncated:
-    // losing a position to hide its size is the wrong trade, and the comment
-    // above stops being true silently. The margin is wide enough that this needs
-    // a format change to happen.
+    // Quantized v1 values fit; a future schema change must account for padding.
     if (filler < 0) {
       throw StateError('validated update exceeds the v1 padding envelope');
     }
-    return jsonEncode({..._toJson(), 'z': ''.padRight(filler, 'x')});
+    return jsonEncode({...body, 'z': ''.padRight(filler, 'x')});
   }
 
   static ShareUpdate decode(String plaintext) {
@@ -344,10 +341,8 @@ class ShareSnapshot {
 }
 
 /// Every update is padded to this many characters before encryption, so that
-/// ciphertext length carries no information. Chosen with headroom: the largest
-/// worst case the field bounds allow measures 139 characters (see the test), and
-/// 192 is itself a NIP-44 bucket
-/// boundary, so the padded plaintext is not padded again.
+/// ciphertext length carries no information. Field bounds and serialization
+/// precision keep the JSON within the envelope. 192 is a NIP-44 bucket boundary.
 const int _paddedPlaintextLength = 192;
 
 /// Latest instant the wire accepts, 2100-01-01Z in unix milliseconds.
@@ -432,10 +427,20 @@ double? _readOptionalFinite(
 }) {
   final value = json[key];
   if (value is! num) return null;
-  final result = value.toDouble();
-  if (!result.isFinite || result < min || result > max) return null;
-  return result;
+  return _boundedOptional(value.toDouble(), min: min, max: max);
 }
+
+double? _boundedOptional(
+  double? value, {
+  required double min,
+  required double max,
+}) => value != null && value.isFinite && value >= min && value <= max
+    ? value
+    : null;
+
+// Preserve the v1 numeric JSON fields while bounding the number of digits.
+double _rounded(double value, int decimals) =>
+    double.parse(value.toStringAsFixed(decimals));
 
 void _validateFinite(
   double value,
