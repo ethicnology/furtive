@@ -11,6 +11,10 @@ final _appleMobileUserAgent = RegExp(
   caseSensitive: false,
 );
 
+bool isViewerMobileUserAgent(String userAgent) =>
+    _androidUserAgent.hasMatch(userAgent) ||
+    _appleMobileUserAgent.hasMatch(userAgent);
+
 /// A destination for the latest accepted position, if the platform is known.
 Uri? viewerDirectionsUri(String userAgent, SharePosition? position) {
   if (position == null) return null;

@@ -54,6 +54,7 @@ extension type LeafletMap(JSObject _) implements JSObject {
   external LeafletMap setView(JSArray<JSNumber> center, double zoom);
   external LeafletMap fitBounds(JSArray<JSAny> bounds, JSAny options);
   external LeafletMap panTo(JSArray<JSNumber> center, JSAny options);
+  external LeafletMap invalidateSize(JSAny options);
   external LeafletMap removeLayer(JSObject layer);
   external LeafletBounds getBounds();
   external LeafletMap on(String event, JSFunction callback);
@@ -133,12 +134,15 @@ class LiveViewer {
   late final web.HTMLInputElement _passwordInput =
       _element('share-password') as web.HTMLInputElement;
   late final web.HTMLElement _passwordError = _element('password-error');
+  late final _userAgent = web.window.navigator.userAgent;
+  late final _mobileViewer = isViewerMobileUserAgent(_userAgent);
 
   ShareLink? _link;
   ShareKeys? _keys;
   LeafletMap? _map;
   LeafletTileLayer? _tileLayer;
   LeafletMarker? _positionMarker;
+  web.ResizeObserver? _mapResizeObserver;
   Timer? _clock;
   SharePointStatus? _latestStatus;
   Duration _lastDisplayedElapsed = Duration.zero;
@@ -151,6 +155,15 @@ class LiveViewer {
   bool _stopping = false;
   bool get _reducedMotion =>
       web.window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Match the side-by-side shell in styles.css. With less map width, the
+  // latest position must stay centred to clear the controls on the right.
+  bool get _compactLandscape =>
+      _mobileViewer &&
+      web.window
+          .matchMedia(
+            '(orientation: landscape) and (max-height: 22rem) and (min-width: 35rem)',
+          )
+          .matches;
   List<SharePosition> get _track => _trackState.points;
 
   Future<void> start() async {
@@ -166,6 +179,9 @@ class LiveViewer {
   }
 
   Future<void> _start() async {
+    if (_mobileViewer) {
+      web.document.documentElement?.classList.add('mobile-viewer');
+    }
     _bindControls();
     _log('Dart viewer ready');
     final href = web.window.location.href;
@@ -334,6 +350,7 @@ class LiveViewer {
     if (_stopping) return;
     _stopping = true;
     _clock?.cancel();
+    _mapResizeObserver?.disconnect();
     _removeTiles();
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
@@ -554,6 +571,7 @@ class LiveViewer {
       'map',
       <String, Object>{
         'zoomControl': true,
+        'trackResize': !_mobileViewer,
         'preferCanvas': true,
         'maxZoom': 19,
         'zoomAnimation': animate,
@@ -574,7 +592,7 @@ class LiveViewer {
     );
     _log('Leaflet map created');
 
-    if (track.length > 1) {
+    if (!_compactLandscape && track.length > 1) {
       map.fitBounds(
         <JSAny>[for (final point in track) _latLng(point)].toJS,
         <String, Object>{
@@ -584,6 +602,37 @@ class LiveViewer {
         }.jsify()!,
       );
     }
+    if (_mobileViewer) _observeMapSize(map);
+  }
+
+  void _observeMapSize(LeafletMap map) {
+    final container = _element('map');
+    (int, int) size() => (container.clientWidth, container.clientHeight);
+    var previous = size();
+    _mapResizeObserver = web.ResizeObserver(
+      ((JSArray<web.ResizeObserverEntry> _, web.ResizeObserver _) {
+        final current = size();
+        if (current == previous) return;
+        previous = current;
+        final latest = _following && !_trackState.finished
+            ? _track.lastOrNull
+            : null;
+        // The map can change size independently of window resize as browser
+        // chrome moves; keep a manually panned view in place.
+        map.invalidateSize(
+          <String, Object>{
+            'pan': latest == null,
+            'debounceMoveend': true,
+          }.jsify()!,
+        );
+        if (latest != null) {
+          map.panTo(
+            _latLng(latest),
+            <String, Object>{'animate': false}.jsify()!,
+          );
+        }
+      }).toJS,
+    )..observe(container);
   }
 
   void _installTiles() {
@@ -689,10 +738,7 @@ class LiveViewer {
     } else {
       marker.setLatLng(_latLng(latest));
     }
-    final destination = viewerDirectionsUri(
-      web.window.navigator.userAgent,
-      latest,
-    );
+    final destination = viewerDirectionsUri(_userAgent, latest);
     if (destination != null) {
       _directions.setAttribute('href', destination.toString());
       if (destination.scheme == 'https') {
@@ -727,7 +773,11 @@ class LiveViewer {
       return;
     }
     final coordinate = _latLng(point);
-    if (!force && map.getBounds().pad(-.22).contains(coordinate)) return;
+    if (!force &&
+        !_compactLandscape &&
+        map.getBounds().pad(-.22).contains(coordinate)) {
+      return;
+    }
     map.panTo(
       coordinate,
       <String, Object>{'animate': !_reducedMotion, 'duration': .35}.jsify()!,

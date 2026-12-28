@@ -123,4 +123,11 @@ svg { display: block; width: 1.125em; height: 1.125em; flex: none; fill: none; s
 
 @media (orientation: landscape) and (max-height: 22rem) and (min-width: 35rem) {
   .app-shell { grid-template-rows: auto minmax(12rem, 1fr); }
+  .mobile-viewer .app-shell { grid-template: minmax(0, 1fr) / clamp(17rem, 40vw, 18rem) minmax(0, 1fr); height: 100dvh; min-height: 0; }
+  .mobile-viewer .telemetry { min-height: 0; overflow-y: auto; padding-bottom: var(--inset-bottom); }
+  .mobile-viewer .stats { grid-template-columns: minmax(0, 1fr); }
+  .mobile-viewer .metric-grid { grid-column: 1; grid-row: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mobile-viewer .elapsed { justify-content: space-between; }
+  .mobile-viewer .elapsed strong { font-size: 1.75rem; }
+  .mobile-viewer .metric dd { font-size: 1rem; }
 }

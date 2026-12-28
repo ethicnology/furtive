@@ -6,6 +6,21 @@ import 'package:test/test.dart';
 const _android = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile';
 
 void main() {
+  test(
+    'the mobile layout uses the same supported user agents as Directions',
+    () {
+      expect(isViewerMobileUserAgent(_android), isTrue);
+      for (final device in ['iPhone', 'iPad', 'iPod']) {
+        expect(isViewerMobileUserAgent('Mozilla/5.0 ($device)'), isTrue);
+      }
+      expect(
+        isViewerMobileUserAgent('Mozilla/5.0 (X11; Linux x86_64)'),
+        isFalse,
+      );
+      expect(isViewerMobileUserAgent('NotAndroid'), isFalse);
+    },
+  );
+
   group('Directions destination', () {
     SharePosition position(double latitude, double longitude) => SharePosition(
       time: DateTime.utc(2026),
