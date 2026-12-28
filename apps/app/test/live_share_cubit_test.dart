@@ -1109,6 +1109,29 @@ void main() {
     await disconnected;
   });
 
+  test('relay transport ignores binary frames before parsing', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final upgraded = server.first.then(WebSocketTransformer.upgrade);
+    final relay = await HttpOverrides.runWithHttpOverrides(
+      () => WebSocketLiveShareRelay.connect(
+        'ws://${server.address.address}:${server.port}',
+      ),
+      _RealHttpOverrides(),
+    );
+    addTearDown(relay.close);
+    final peer = await upgraded;
+    addTearDown(peer.close);
+    final received = relay.messages.take(2).toList();
+    const first = '["NOTICE","first"]';
+    const last = '["NOTICE","last"]';
+    peer
+      ..add(first)
+      ..add(utf8.encode('["NOTICE","binary"]'))
+      ..add(last);
+    expect(await received.timeout(const Duration(seconds: 2)), [first, last]);
+  });
+
   test('one failed relay does not block healthy relay delivery', () async {
     await startRecording();
     final failed = _FakeRelay(throwOnSend: true);

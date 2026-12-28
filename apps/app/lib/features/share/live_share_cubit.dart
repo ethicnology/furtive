@@ -101,7 +101,7 @@ class WebSocketLiveShareRelay implements LiveShareRelay {
 
   @override
   Stream<String> get messages =>
-      _channel.stream.map((value) => value.toString());
+      _channel.stream.where((value) => value is String).cast<String>();
 
   @override
   void send(String message) => _channel.sink.add(message);
