@@ -16,7 +16,8 @@ void main() {
 
     test('Android uses geo even if the user agent also matches iOS', () {
       final latest = position(-45.1234568, -73.0123454);
-      const expected = 'geo:-45.123457,-73.012345?q=-45.123457,-73.012345';
+      const expected =
+          'geo:-45.123457,-73.012345?q=-45.123457,-73.012345(Furtive)';
       expect(viewerDirectionsUri(_android, latest).toString(), expected);
       expect(
         viewerDirectionsUri('$_android iPhone', latest).toString(),
@@ -51,7 +52,7 @@ void main() {
     test('writes small values in fixed notation without negative zero', () {
       expect(
         viewerDirectionsUri(_android, position(-4e-7, 1e-6)).toString(),
-        'geo:0.000000,0.000001?q=0.000000,0.000001',
+        'geo:0.000000,0.000001?q=0.000000,0.000001(Furtive)',
       );
       expect(
         viewerDirectionsUri('iPhone', position(-0.0, -9e-7)).toString(),
@@ -239,7 +240,7 @@ void main() {
     Uri? destination(ViewerTrackState state) =>
         viewerDirectionsUri(_android, state.points.lastOrNull);
     final knownDestination = Uri.parse(
-      'geo:45.000000,-73.000000?q=45.000000,-73.000000',
+      'geo:45.000000,-73.000000?q=45.000000,-73.000000(Furtive)',
     );
 
     test('rejects stale and implausibly future positions', () {

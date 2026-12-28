@@ -26,7 +26,7 @@ Uri? viewerDirectionsUri(String userAgent, SharePosition? position) {
       '${coordinate(position.latitude)},${coordinate(position.longitude)}';
   return Uri.parse(
     android
-        ? 'geo:$destination?q=$destination'
+        ? 'geo:$destination?q=$destination(Furtive)'
         : 'https://maps.apple.com/?daddr=$destination',
   );
 }
