@@ -334,10 +334,24 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
   /// user sees as one row can be several. Deleting one of them would leave
   /// the row in place holding the rest.
   Future<void> deleteArea(List<int> regionIds) async {
-    if (regionIds.any(isDownloadingInto)) return;
+    final tiles = _tiles;
+    if (tiles == null || regionIds.any(isDownloadingInto)) return;
     await _runStorageOperation('delete area', () async {
-      for (final id in regionIds) {
-        await _tiles?.delete(id);
+      for (final id in regionIds.toSet()) {
+        try {
+          await tiles.delete(id);
+        } on Object catch (error, stack) {
+          // The confirmation's list can outlive a region (e.g. the download
+          // sweep removes an old attempt). Check the store, not the plugin's
+          // untyped error string, before treating the ID as already deleted.
+          final List<OfflineArea> remaining;
+          try {
+            remaining = await tiles.list();
+          } on Object {
+            Error.throwWithStackTrace(error, stack);
+          }
+          if (remaining.any((area) => area.id == id)) rethrow;
+        }
       }
     });
     await refresh();
