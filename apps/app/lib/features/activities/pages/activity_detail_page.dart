@@ -370,26 +370,31 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
     );
   }
 
-  bool Function() _presentationGuard() {
+  bool Function() _currentRouteCheck() {
     final route = ModalRoute.of(context);
-    return () {
-      final lifecycle = WidgetsBinding.instance.lifecycleState;
-      return mounted &&
-          route?.isCurrent == true &&
-          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
-    };
+    return () => mounted && route?.isCurrent == true;
+  }
+
+  bool get _appIsForeground {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed;
   }
 
   Future<void> _exportToGpx() async {
     setState(() => _isExporting = true);
-    final canPresent = _presentationGuard();
+    final isCurrent = _currentRouteCheck();
     final id = widget.activity.id;
 
     try {
       await (widget.exportActivity?.call(id) ??
-          _exportActivityToGpxUseCase(id, canPresent: canPresent));
+          _exportActivityToGpxUseCase(
+            id,
+            canPresent: () => isCurrent() && _appIsForeground,
+          ));
 
-      if (mounted && canPresent()) {
+      // The chooser can return before the app is resumed. Keep feedback on
+      // the initiating route, but never send it to another page.
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context).gpxExportSuccess),
@@ -400,7 +405,7 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
       // The user backed out of the share sheet / directory picker —
       // silent no-op, not a failure (see L-G3 in docs/REVIEW-2026-07-FULL-APP.md).
     } catch (e) {
-      if (mounted && canPresent()) {
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -417,13 +422,17 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
   Future<void> _share() async {
     if (_isSharing) return;
     setState(() => _isSharing = true);
-    final canPresent = _presentationGuard();
+    final isCurrent = _currentRouteCheck();
     final activity = widget.activity.copyWith(name: _currentName);
     try {
       await (widget.shareActivity?.call(context, activity) ??
-          _shareActivityUseCase(context, activity, canPresent: canPresent));
+          _shareActivityUseCase(
+            context,
+            activity,
+            canPresent: () => isCurrent() && _appIsForeground,
+          ));
     } catch (e) {
-      if (mounted && canPresent()) {
+      if (mounted && isCurrent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(

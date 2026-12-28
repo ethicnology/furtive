@@ -442,7 +442,11 @@ void main() {
         isNull,
       );
       expect(find.text('No recorded route'), findsOneWidget);
+      // Android delivers the chooser's result before the activity resumes.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       pending.complete();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(menuOffered(tester), isTrue);
       expect(find.byType(SnackBar), findsOneWidget);
