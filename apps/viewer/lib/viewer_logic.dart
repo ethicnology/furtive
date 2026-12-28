@@ -155,14 +155,19 @@ class RelayReconnectBackoff {
     _firstFrameAt ??= now;
   }
 
-  /// Ends the current connection attempt and returns the next retry delay.
-  Duration nextDelay(Duration now) {
+  /// Ends an attempt without consuming a retry, e.g. on a socket renewal.
+  void connectionEnded(Duration now) {
     final firstFrameAt = _firstFrameAt;
     _firstFrameAt = null;
     if (firstFrameAt != null &&
         now - firstFrameAt >= _healthyConnectionDuration) {
       _attempts = 0;
     }
+  }
+
+  /// Ends the current connection attempt and returns the next retry delay.
+  Duration nextDelay(Duration now) {
+    connectionEnded(now);
     const delays = [1, 2, 4, 8, 16, 30];
     return Duration(seconds: delays[(_attempts++).clamp(0, delays.length - 1)]);
   }

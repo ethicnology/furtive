@@ -313,10 +313,8 @@ class LiveViewer {
     }
     // Some browsers resume the page while its WebSocket remains open but
     // stops delivering frames. Replace the transport, not the unlocked share.
-    for (final url in _reconnectBackoffs.keys) {
-      if (_rejectedRelays.contains(url)) continue;
-      _reconnectTimers.remove(url)?.cancel();
-      _reconnectBackoffs[url] = RelayReconnectBackoff();
+    for (final url in _channels.keys.toList()) {
+      _reconnectBackoffs[url]!.connectionEnded(_startup.elapsed);
       _closeRelay(url);
       _setRelay(url, false);
       _connectRelay(url);

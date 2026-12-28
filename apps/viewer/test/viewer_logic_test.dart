@@ -456,6 +456,24 @@ void main() {
     );
   });
 
+  test('renewal only resets backoff after a healthy connection', () {
+    final backoff = RelayReconnectBackoff();
+    expect(backoff.nextDelay(Duration.zero), const Duration(seconds: 1));
+    backoff.receivedFrame(const Duration(seconds: 1));
+    backoff.connectionEnded(const Duration(seconds: 2));
+    expect(
+      backoff.nextDelay(const Duration(seconds: 3)),
+      const Duration(seconds: 2),
+    );
+
+    backoff.receivedFrame(const Duration(seconds: 5));
+    backoff.connectionEnded(const Duration(seconds: 15));
+    expect(
+      backoff.nextDelay(const Duration(seconds: 16)),
+      const Duration(seconds: 1),
+    );
+  });
+
   test('relay ingress is bounded by queue depth and window rate', () {
     final now = DateTime.utc(2026, 7, 31, 12);
     final limiter = RelayIngressLimiter(
