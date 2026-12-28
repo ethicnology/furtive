@@ -18,7 +18,14 @@ Future<void> main(List<String> args) async {
     final path = request.uri.path;
     if (path == '/fixture') {
       response.headers.contentType = ContentType.json;
-      response.write(jsonEncode(await _fixture(origin)));
+      response.write(
+        jsonEncode(
+          await _fixture(
+            origin,
+            backup: request.uri.queryParameters.containsKey('backup'),
+          ),
+        ),
+      );
     } else if (path.startsWith('/tiles/')) {
       response.statusCode = HttpStatus.noContent;
     } else {
@@ -46,7 +53,10 @@ Future<void> main(List<String> args) async {
   stdout.writeln(origin);
 }
 
-Future<Map<String, Object>> _fixture(String origin) async {
+Future<Map<String, Object>> _fixture(
+  String origin, {
+  required bool backup,
+}) async {
   final random = Random.secure();
   final publisher = Keys.generate();
   final secret = Uint8List.fromList(
@@ -56,7 +66,7 @@ Future<Map<String, Object>> _fixture(String origin) async {
   final link = ShareLink(
     publisherPublicKey: publisher.public,
     shareSecret: secret,
-    relays: ['wss://relay.invalid'],
+    relays: ['wss://relay.invalid', if (backup) 'wss://backup.invalid'],
   );
   final now = DateTime.now().toUtc();
   final tags = shareEventTags(
@@ -65,6 +75,7 @@ Future<Map<String, Object>> _fixture(String origin) async {
     now: now,
   );
   final events = <Object?>[];
+  final updates = <ShareUpdate>[];
   for (var i = 0; i <= 6; i++) {
     final update = ShareUpdate(
       position: SharePosition(
@@ -78,6 +89,7 @@ Future<Map<String, Object>> _fixture(String origin) async {
       elapsed: const Duration(minutes: 2),
       finished: i == 6,
     );
+    updates.add(update);
     final event = Event.from(
       kind: shareLiveKind,
       content: await encryptShareUpdate(
@@ -89,6 +101,19 @@ Future<Map<String, Object>> _fixture(String origin) async {
       tags: tags,
     );
     events.add((jsonDecode(event.serialize()) as List).last);
+  }
+  if (backup) {
+    final snapshot = Event.from(
+      kind: shareLastKnownKind,
+      content: await encryptShareSnapshot(
+        snapshot: ShareSnapshot([updates[0], updates[1], updates[6]]),
+        publisherSecretKey: publisher.secret,
+        recipientPublicKey: keys.recipientPublicKey,
+      ),
+      secretKey: publisher.secret,
+      tags: tags,
+    );
+    events.add((jsonDecode(snapshot.serialize()) as List).last);
   }
   return {'href': link.toUri(origin), 'events': events};
 }

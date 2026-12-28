@@ -11,6 +11,9 @@ const _shareKinds = [shareLiveKind, shareLastKnownKind];
 const _maxSeenEvents = 4096;
 const _maxRelayFrameCharacters = 64 * 1024;
 const _relayRefreshAfterHidden = Duration(seconds: 15);
+// The publisher can spend up to five seconds flushing its final update and
+// snapshot. Keep the transport open slightly longer after the first end.
+const _terminalRelayGrace = Duration(seconds: 6);
 typedef _RelayFrame = (WebSocketChannel, String);
 
 /// Where the basemap comes from, fixed at compile time.
@@ -100,6 +103,8 @@ class LiveViewer {
   final _rejectedRelays = <String>{};
   final _relayMessages = <String, String>{};
   final _relayIngress = <String, RelayIngressQueue<_RelayFrame>>{};
+  bool _relayTransportClosed = false;
+  Timer? _terminalRelayTimer;
   final _lineLayers = <LeafletLayer>[];
 
   late final web.HTMLElement _loading = _element('map-loading');
@@ -335,6 +340,7 @@ class LiveViewer {
 
   void _connectRelay(String url) {
     if (_stopping ||
+        _relayTransportClosed ||
         _rejectedRelays.contains(url) ||
         _channels.containsKey(url)) {
       return;
@@ -372,6 +378,7 @@ class LiveViewer {
 
   void _scheduleReconnect(String url) {
     if (_stopping ||
+        _relayTransportClosed ||
         _rejectedRelays.contains(url) ||
         _reconnectTimers.containsKey(url)) {
       return;
@@ -389,6 +396,16 @@ class LiveViewer {
     _clock?.cancel();
     _mapResizeObserver?.disconnect();
     _removeTiles();
+    _terminalRelayTimer?.cancel();
+    _closeRelayTransport();
+    for (final ingress in _relayIngress.values) {
+      ingress.discard();
+    }
+    _relayIngress.clear();
+  }
+
+  void _closeRelayTransport() {
+    _relayTransportClosed = true;
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
@@ -401,10 +418,7 @@ class LiveViewer {
       unawaited(channel.sink.close());
     }
     _channels.clear();
-    for (final ingress in _relayIngress.values) {
-      ingress.discard();
-    }
-    _relayIngress.clear();
+    _relayUp.updateAll((_, _) => false);
   }
 
   void _enqueueFrame(String url, WebSocketChannel channel, String raw) {
@@ -545,6 +559,14 @@ class LiveViewer {
       if (_trackState.add(update, now: now) == ViewerUpdateResult.accepted) {
         accepted = true;
       }
+    }
+    if (_trackState.finished && !wasFinished) {
+      _terminalRelayTimer = Timer(_terminalRelayGrace, () {
+        // Already admitted frames can finish validation; only page disposal
+        // invalidates them. The final track and map remain available.
+        _closeRelayTransport();
+        _renderStatus();
+      });
     }
     // An ended share can repeat its final position without adding a point.
     if (!accepted) {

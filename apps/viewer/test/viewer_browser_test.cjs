@@ -23,18 +23,25 @@ function stubBrowser(events) {
   let challenges = 0;
   const sockets = [];
   const retries = new Map();
+  const terminalTimers = new Map();
+  let holdTerminal = false;
   const setTimer = window.setTimeout.bind(window);
   const clearTimer = window.clearTimeout.bind(window);
   let retryClockEnabled = false;
   let nextRetryId = 0;
   window.setTimeout = (callback, delay, ...args) => {
+    if (holdTerminal && delay === 6000) {
+      const id = --nextRetryId;
+      terminalTimers.set(id, () => callback(...args));
+      return id;
+    }
     if (!retryClockEnabled || delay !== 1000) return setTimer(callback, delay, ...args);
     const id = --nextRetryId;
     retries.set(id, () => callback(...args));
     return id;
   };
   window.clearTimeout = id => {
-    if (!retries.delete(id)) clearTimer(id);
+    if (!retries.delete(id) && !terminalTimers.delete(id)) clearTimer(id);
   };
   const monotonic = performance.now.bind(performance);
   performance.now = () => monotonic() + clockOffset;
@@ -99,7 +106,13 @@ function stubBrowser(events) {
     }
   };
   window.fixture = {
-    sockets, visibility, retries, beforeUnload: 0,
+    sockets, visibility, retries, terminalTimers, beforeUnload: 0,
+    holdTerminal() { holdTerminal = true; },
+    finishTerminal() {
+      const callbacks = [...terminalTimers.values()];
+      terminalTimers.clear();
+      callbacks.forEach(callback => callback());
+    },
     get challenges() { return challenges; },
     holdRetries() { retryClockEnabled = true; },
     disconnect() {
@@ -195,8 +208,8 @@ async function until(check, message, timeout = 5000) {
   assert.fail(message);
 }
 
-async function open(t, { initialPosition = true } = {}) {
-  const { href, events } = await (await fetch(`${origin}/fixture`)).json();
+async function open(t, { initialPosition = true, backup = false } = {}) {
+  const { href, events } = await (await fetch(`${origin}/fixture${backup ? '?backup' : ''}`)).json();
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -391,6 +404,31 @@ test('changing the share fragment clears the track and subscribes to the new sha
     `Boolean(window.fixture?.sockets[0]?.author && window.fixture.sockets[0].author !== ${JSON.stringify(author)})`,
   ).catch(() => false), 'the new share has a different subscription');
   assert.equal(await evaluate("document.querySelector('#directions').hidden"), true);
+});
+
+test('terminal grace admits a late final snapshot, then closes sockets and pending retries', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { backup: true });
+  await until(() => evaluate('fixture.sockets[1]?.requests === 1'), 'backup subscribed');
+  await evaluate(`(() => {
+    fixture.holdTerminal();
+    fixture.disconnect();
+    fixture.sockets[0].deliver(6);
+  })()`);
+  await until(() => matches(6), 'final live event');
+  assert.equal(await evaluate("document.querySelector('#freshness').textContent"), 'ENDED');
+  assert.equal(await evaluate('fixture.sockets[0].readyState'), 1);
+  await evaluate('fixture.sockets[0].deliver(7)');
+  await until(() => evaluate(`Object.values(fixture.map._layers).some(
+    layer => layer instanceof L.Polyline && layer.getLatLngs().length === 3
+  )`), 'late snapshot restores the missing point');
+  assert.equal(await evaluate('fixture.retries.size'), 1, 'backup has a retry in flight');
+  assert.equal(await evaluate('fixture.terminalTimers.size'), 1, 'terminal grace was scheduled');
+  await evaluate('fixture.finishTerminal()');
+  await until(() => evaluate('fixture.sockets[0].readyState === 3'), 'relay closed after grace');
+  assert.equal(await evaluate('fixture.retries.size'), 0, 'pending retry canceled');
+  await evaluate('fixture.fireRetries()');
+  assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
+  assert.ok(await matches(6), 'the final destination remains available');
 });
 
 test('foreground does not interrupt retry backoff after disconnection', { timeout: 15000 }, async t => {
