@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Abrir ajustes",
   "mapHoldStopProgress": "Mantén pulsado · {seconds}",
   "liveSharePreparing": "Preparando…",
-  "liveShareConnected": "En directo",
+  "liveShareConnected": "Conectado",
   "liveShareDisconnected": "Reconectando…",
   "liveShareConnecting": "Conectando…",
   "liveShareNotPublished": "Todavía no se publica nada: el enlace queda vacío hasta que responda un relay.",

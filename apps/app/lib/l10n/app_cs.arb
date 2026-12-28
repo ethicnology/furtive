@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Otevřít nastavení",
   "mapHoldStopProgress": "Drž dál · {seconds}",
   "liveSharePreparing": "Připravuje se…",
-  "liveShareConnected": "Živě připojeno",
+  "liveShareConnected": "Připojeno",
   "liveShareDisconnected": "Připojuji znovu…",
   "liveShareConnecting": "Připojování…",
   "liveShareNotPublished": "Zatím není nic zveřejněno — odkaz zůstane prázdný, dokud neodpoví některý relay.",

@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Buka pengaturan",
   "mapHoldStopProgress": "Terus tahan · {seconds}",
   "liveSharePreparing": "Menyiapkan…",
-  "liveShareConnected": "Langsung tersambung",
+  "liveShareConnected": "Tersambung",
   "liveShareDisconnected": "Menyambung ulang…",
   "liveShareConnecting": "Menghubungkan…",
   "liveShareNotPublished": "Belum ada yang dipublikasikan — tautan tetap kosong sampai ada relay yang menjawab.",

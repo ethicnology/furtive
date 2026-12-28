@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "सेटिंग्स खोलें",
   "mapHoldStopProgress": "दबाए रखें · {seconds}",
   "liveSharePreparing": "तैयार हो रहा है…",
-  "liveShareConnected": "लाइव जुड़ा",
+  "liveShareConnected": "जुड़ा",
   "liveShareDisconnected": "फिर से जुड़ रहा है…",
   "liveShareConnecting": "कनेक्ट हो रहा है…",
   "liveShareNotPublished": "अभी कुछ भी प्रकाशित नहीं हुआ — जब तक कोई रिले जवाब नहीं देता, लिंक खाली रहेगा।",

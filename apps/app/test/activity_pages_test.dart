@@ -547,6 +547,34 @@ void main() {
     expect(await tester.runAsync(repo.fetchSummaries), isEmpty);
   });
 
+  testWidgets('deletion Undo expires after six seconds', (tester) async {
+    await pump(
+      tester,
+      Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(
+              context,
+            ).push(MaterialPageRoute<void>(builder: (_) => detail())),
+            child: const Text('Open activity'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open activity'));
+    await tester.pumpAndSettle();
+    await menuAction(tester, 'Delete activity');
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+    final undo = find.widgetWithText(SnackBarAction, 'Undo');
+    await tester.pump(const Duration(seconds: 5));
+    expect(undo, findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(undo, findsNothing);
+    expect(bloc.events.whereType<RestoreActivity>(), isEmpty);
+  });
+
   testWidgets(
     'export excludes concurrent sharing and restores actions on success',
     (tester) async {

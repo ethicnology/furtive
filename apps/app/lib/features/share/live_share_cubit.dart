@@ -201,7 +201,9 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   Future<String?> start({String? password}) async {
     if (_closing != null || isClosed) return null;
     if (state.isActive) {
-      return _session?.finishing == false ? state.link : null;
+      if (_session?.finishing != true) return state.link;
+      // A new share takes priority over a still-unconfirmed stop.
+      unawaited(_teardown());
     }
     if (!isConfigured) {
       throw StateError(
@@ -303,8 +305,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     }
   }
 
-  /// Publishes one last update marking the share as over, and waits for it to
-  /// leave.
+  /// Publishes the final live update and snapshot and gives each relay time
+  /// to confirm both, within the same budget as the publish queue.
   ///
   /// Without this the end of a share is indistinguishable from a phone that ran
   /// out of battery: the publisher stops and the observer keeps watching a
@@ -317,70 +319,67 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     if (session.history.isEmpty || _expireIfNeeded(session, _clock.nowUtc())) {
       return;
     }
-    final disconnected = relayUrls
-        .where(
-          (url) => !_relays.containsKey(url) && !_rejectedRelays.contains(url),
-        )
-        .toList();
-    final terminalFrames = <String>[];
-    if (disconnected.isNotEmpty) session.terminalFrames = terminalFrames;
+    final delivery = session.terminalDelivery = _TerminalDelivery(
+      relayUrls.where((url) => !_rejectedRelays.contains(url)),
+    );
     final last = session.history.last;
     final endTime = session.lastRecordingPaused == true
         ? _transitionTime(session)
         : last.position.time;
     _queueUpdate(session, _retimeUpdate(last, endTime, finished: true));
-    final ready = Completer<void>();
-    var accepting = true;
+    final published = _publishQueue;
     Future<void> reconnect(String url) async {
       LiveShareRelay? relay;
+      StreamSubscription<String>? subscription;
       try {
         relay = await _connectRelayOnStop(url);
-        await ready.future;
-        if (!accepting || terminalFrames.length != 2) return;
+        await Future.any([published, delivery.interrupted.future]);
+        if (delivery.closed ||
+            delivery.frames.length != 2 ||
+            _session != session ||
+            _expireIfNeeded(session, _clock.nowUtc())) {
+          return;
+        }
         // Keep these sockets out of _relays: only the terminal frames, never
         // an older queued update or a catch-up snapshot, can reach them.
-        for (final frame in terminalFrames) {
-          if (_session != session ||
-              _expireIfNeeded(session, _clock.nowUtc())) {
-            return;
-          }
+        subscription = relay.messages.listen(
+          (message) => _onRelayMessage(session, url, message),
+          onError: (Object _) => delivery.settle(url, 'no answer'),
+          onDone: () => delivery.settle(url, 'no answer'),
+          cancelOnError: true,
+        );
+        for (final frame in delivery.frames) {
           relay.send(frame);
         }
-      } on Object catch (error, trace) {
-        if (accepting && _session == session) {
-          logs.warning(
-            'Live share terminal reconnect failed: $url',
-            error: error,
-            trace: trace,
-          );
-        }
+        await delivery.results[url]!.done.future;
+      } on Object {
+        delivery.settle(url, 'no answer');
       } finally {
-        if (relay != null) {
-          await _cleanupRelay(relay.close, 'close terminal relay');
-        }
+        await Future.wait([
+          if (subscription != null)
+            _cleanupRelay(subscription.cancel, 'cancel terminal subscription'),
+          if (relay != null) _cleanupRelay(relay.close, 'close terminal relay'),
+        ]);
       }
     }
 
     try {
-      final flush = disconnected.isEmpty
-          ? _publishQueue
-          : Future.wait([
-              _publishQueue.whenComplete(() {
-                if (!ready.isCompleted) ready.complete();
-              }),
-              for (final url in disconnected) reconnect(url),
-            ], eagerError: true).then<void>((_) {});
-      await flush.timeout(
+      for (final url in delivery.results.keys) {
+        if (!_relays.containsKey(url)) unawaited(reconnect(url));
+      }
+      final flush = Future.wait([
+        published,
+        for (final result in delivery.results.values) result.done.future,
+      ], eagerError: true).then<void>((_) {});
+      await Future.any([flush, delivery.interrupted.future]).timeout(
         _publishFlushTimeout,
         onTimeout: () {
-          accepting = false;
           logs.warning('Timed out flushing the final live share update');
         },
       );
     } finally {
-      accepting = false;
-      session.terminalFrames = null;
-      if (!ready.isCompleted) ready.complete();
+      delivery.close();
+      session.terminalDelivery = null;
     }
   }
 
@@ -389,6 +388,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   Future<void> _teardown() async {
     _generation++;
     _session?.pauseHeartbeat?.cancel();
+    _session?.terminalDelivery?.close();
     _session = null;
     _expiryTimer?.cancel();
     _expiryTimer = null;
@@ -470,11 +470,13 @@ class LiveShareCubit extends Cubit<LiveShareState> {
           }
         },
         onError: (Object error, StackTrace trace) {
-          logs.warning(
-            'Live share relay disconnected: $url',
-            error: error,
-            trace: trace,
-          );
+          if (!session.finishing) {
+            logs.warning(
+              'Live share relay disconnected: $url',
+              error: error,
+              trace: trace,
+            );
+          }
           _relayClosed(session, url, relay);
         },
         onDone: () => _relayClosed(session, url, relay),
@@ -504,6 +506,10 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       // A NIP-42 challenge does not by itself refuse anonymous publishing.
       if (message.messageType != MessageType.ok) return;
       final result = message.message as CommandResult;
+      if (session.finishing) {
+        session.terminalDelivery?.acknowledge(url, result);
+        return;
+      }
       if (result.status || result.message.startsWith('duplicate:')) return;
       final reason = result.message.toLowerCase();
       if (reason.contains('restricted') ||
@@ -537,6 +543,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     LiveShareRelay relay,
   ) {
     if (_session != session || !identical(_relays[url], relay)) return;
+    session.terminalDelivery?.settle(url, 'no answer');
     unawaited(_removeRelay(session, url, relay));
     _scheduleReconnect(session, url);
   }
@@ -859,6 +866,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     bool terminal = false,
   }) {
     if (_session != session) return;
+    final delivery = session.terminalDelivery;
+    if (terminal && (delivery == null || delivery.closed)) return;
     final now = _clock.nowUtc();
     if (_expireIfNeeded(session, now)) return;
     int? createdAt;
@@ -884,7 +893,10 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       ),
     );
     final message = event.serialize();
-    if (terminal) session.terminalFrames?.add(message);
+    if (terminal) {
+      delivery!.ids.add(event.id);
+      delivery.frames.add(message);
+    }
     final targets = onlyRelay == null
         ? _relays.entries.toList(growable: false)
         : _relays.entries
@@ -894,11 +906,13 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       try {
         entry.value.send(message);
       } on Object catch (error, trace) {
-        logs.warning(
-          'Live share relay send failed: ${entry.key}',
-          error: error,
-          trace: trace,
-        );
+        if (!terminal) {
+          logs.warning(
+            'Live share relay send failed: ${entry.key}',
+            error: error,
+            trace: trace,
+          );
+        }
         _relayClosed(session, entry.key, entry.value);
       }
     }
@@ -975,7 +989,72 @@ class _LiveShareSession {
   /// delivering while the last publication is still in flight.
   bool finishing = false;
 
-  /// The same signed final frames, shared with any terminal-only sockets.
-  List<String>? terminalFrames;
+  _TerminalDelivery? terminalDelivery;
   Future<void>? stopping;
+}
+
+/// Scoped to one stop. Only replies for the two signed terminal frames count.
+class _TerminalDelivery {
+  _TerminalDelivery(Iterable<String> urls)
+    : results = {
+        for (final url in urls)
+          url: (done: Completer<void>(), accepted: <String>{}),
+      };
+
+  final Map<String, ({Completer<void> done, Set<String> accepted})> results;
+  final frames = <String>[];
+  final ids = <String>{};
+  final interrupted = Completer<void>();
+
+  bool get closed => interrupted.isCompleted;
+
+  void acknowledge(String url, CommandResult reply) {
+    final result = results[url];
+    if (result == null ||
+        result.done.isCompleted ||
+        result.accepted.contains(reply.eventId) ||
+        !ids.contains(reply.eventId)) {
+      return;
+    }
+    final reason = reply.message
+        .replaceAll(LiveShareCubit._unsafeRelayReasonCharacters, '')
+        .trimLeft()
+        .toLowerCase();
+    if (reply.status || reason.startsWith('duplicate:')) {
+      result.accepted.add(reply.eventId);
+      if (result.accepted.length == 2) settle(url, 'accepted');
+    } else {
+      // Only log a recognized category. The relay can echo IDs, payloads or
+      // arbitrary text in the rest of its reason.
+      final prefix = reason.split(':').first;
+      final category = switch (prefix) {
+        'auth-required' ||
+        'blocked' ||
+        'error' ||
+        'invalid' ||
+        'mute' ||
+        'pow' ||
+        'rate-limited' ||
+        'replaced' ||
+        'restricted' => prefix,
+        _ => 'unspecified',
+      };
+      settle(url, 'refused ($category)');
+    }
+  }
+
+  void settle(String url, String outcome) {
+    final result = results[url];
+    if (result == null || result.done.isCompleted) return;
+    result.done.complete();
+    logs.info('Live share terminal relay: ${Uri.parse(url).host} $outcome');
+  }
+
+  void close() {
+    if (closed) return;
+    for (final url in results.keys) {
+      settle(url, 'no answer');
+    }
+    interrupted.complete();
+  }
 }

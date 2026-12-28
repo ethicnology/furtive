@@ -104,6 +104,7 @@ class LiveShareControl extends StatelessWidget {
               : l10n.liveShareNotPublished,
         ),
         duration: const Duration(seconds: 10),
+        persist: false,
         action: SnackBarAction(
           label: l10n.btnStop,
           onPressed: () => unawaited(sharing.stop()),
@@ -119,6 +120,7 @@ class LiveShareControl extends StatelessWidget {
     return BlocBuilder<LiveShareCubit, LiveShareState>(
       builder: (context, share) {
         final sharing = context.read<LiveShareCubit>();
+        final connected = share.isActive && share.connectedRelays > 0;
         return FloatingActionButton.extended(
           heroTag: 'live-share',
           onPressed: share.isStarting
@@ -132,10 +134,8 @@ class LiveShareControl extends StatelessWidget {
 
                   unawaited(runOutsideMap?.call(open) ?? open());
                 },
-          backgroundColor: share.isActive && share.connectedRelays > 0
-              ? kMint
-              : AppColors.secondary.background,
-          foregroundColor: share.isActive && share.connectedRelays > 0
+          backgroundColor: connected ? kMint : AppColors.secondary.background,
+          foregroundColor: connected
               ? Colors.black
               : AppColors.secondary.foreground,
           icon: share.isStarting
@@ -145,15 +145,16 @@ class LiveShareControl extends StatelessWidget {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 )
               : Icon(
-                  share.isActive && share.connectedRelays > 0
+                  connected
                       ? Icons.share_location_rounded
                       : Icons.share_location_outlined,
+                  semanticLabel: connected ? l10n.liveShareTitle : null,
                 ),
           label: Text(
             share.isStarting
                 ? l10n.liveSharePreparing
                 : share.isActive
-                ? share.connectedRelays > 0
+                ? connected
                       ? l10n.liveShareConnected
                       // A share that has never reached a relay is not
                       // reconnecting, it is still trying for the first time —

@@ -48,17 +48,25 @@ class LockScreenController {
   bool _isRecording;
   bool _showOnLockScreen = false;
   bool _mapVisible = false;
+  void Function()? _beforeShowingWhenLocked;
   bool? _lastRequested;
   int _requestRevision = 0;
 
-  void setMapVisible(bool visible) {
+  bool get canShowWhenLocked =>
+      _showOnLockScreen && _isRecording && _mapVisible;
+
+  void setMapVisible(bool visible, {void Function()? beforeShowingWhenLocked}) {
     _mapVisible = visible;
+    _beforeShowingWhenLocked = visible ? beforeShowingWhenLocked : null;
     _apply();
   }
 
   void _apply() {
-    final enabled = _showOnLockScreen && _isRecording && _mapVisible;
+    final enabled = canShowWhenLocked;
     if (_lastRequested == enabled) return;
+    // Clear private messages before arming even if the route stayed put
+    // (e.g. a recording starts while the idle map is already visible).
+    if (enabled) _beforeShowingWhenLocked?.call();
     _lastRequested = enabled;
     unawaited(_setVisibility(enabled, ++_requestRevision));
   }

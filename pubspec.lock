@@ -769,8 +769,8 @@ packages:
     dependency: "direct overridden"
     description:
       path: "packages/maplibre_android"
-      ref: "9a0a5724ab63826d5b9a4360c4aef523a489e809"
-      resolved-ref: "9a0a5724ab63826d5b9a4360c4aef523a489e809"
+      ref: "5e538eb2927188370b150903b3795d7a370dc276"
+      resolved-ref: "5e538eb2927188370b150903b3795d7a370dc276"
       url: "https://github.com/ethicnology-agent/flutter-maplibre.git"
     source: git
     version: "0.3.6"

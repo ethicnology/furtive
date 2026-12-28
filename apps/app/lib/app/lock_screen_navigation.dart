@@ -20,7 +20,6 @@ class LockScreenNavigation extends NavigatorObserver
   Route<dynamic>? _top;
   bool _fillsViewport = false;
   bool _reportScheduled = false;
-  bool _reportedMap = false;
   int _closing = 0;
   int _leaving = 0;
   int _acceptedActions = 0;
@@ -66,7 +65,6 @@ class LockScreenNavigation extends NavigatorObserver
 
   void _report() {
     if (!_mapOnly) {
-      _reportedMap = false;
       _controller.setMapVisible(false);
     } else if (!_reportScheduled) {
       _reportScheduled = true;
@@ -74,9 +72,10 @@ class LockScreenNavigation extends NavigatorObserver
       binding.addPostFrameCallback((_) {
         _reportScheduled = false;
         if (!_mapOnly) return;
-        if (!_reportedMap) _clearMessages();
-        _reportedMap = true;
-        _controller.setMapVisible(true);
+        _controller.setMapVisible(
+          true,
+          beforeShowingWhenLocked: _clearMessages,
+        );
       });
       binding.ensureVisualUpdate();
     }
@@ -118,8 +117,10 @@ class LockScreenNavigation extends NavigatorObserver
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) return;
     // The notification shade can briefly take focus without hiding the
-    // activity. Keep Undo away from the map, which can cover the keyguard.
-    if (state == AppLifecycleState.inactive && !_mapOnly) return;
+    // activity. Only clear on this transition if the map can cover the keyguard.
+    if (state == AppLifecycleState.inactive && !_controller.canShowWhenLocked) {
+      return;
+    }
     _clearMessages();
   }
 

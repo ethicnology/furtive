@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:diagnostics/diagnostics.dart';
 import 'package:location/testing.dart';
 import 'package:recording_session/recording_session.dart';
 import 'package:wall_clock/wall_clock.dart';
@@ -1223,6 +1224,163 @@ void main() {
     expect(relay.sent, isEmpty);
   });
 
+  group('terminal relay acknowledgements', () {
+    const mainUrl = 'wss://relay.example';
+    const otherUrl = 'wss://other.example';
+
+    for (final paused in [false, true]) {
+      test(
+        'keeps both relays open for each terminal OK (paused=$paused)',
+        () async {
+          final pending = _FakeRelay(autoAck: false);
+          final fast = _FakeRelay();
+          final cubit = buildCubit(
+            relayUrls: [mainUrl, otherUrl],
+            relayConnector: (url) async => url == mainUrl ? pending : fast,
+            publishFlushTimeout: const Duration(seconds: 1),
+          );
+          addTearDown(cubit.close);
+          await startRecording();
+          final link = (await cubit.start())!;
+          await recording.score(
+            fixAt(startedAt.add(const Duration(seconds: 1))),
+          );
+          await Future<void>.delayed(Duration.zero);
+          if (paused) {
+            clock.advance(const Duration(seconds: 2));
+            await recording.pause();
+            await Future<void>.delayed(Duration.zero);
+          }
+          final ordinary = pending.sent.last;
+          final stopped = cubit.stop();
+          await Future<void>.delayed(Duration.zero);
+          final [live, snapshot] = pending.sent.reversed
+              .take(2)
+              .toList()
+              .reversed
+              .toList();
+          expect(fast.sent.sublist(fast.sent.length - 2), [live, snapshot]);
+          expect(pending.closed, isFalse);
+          pending.ack(ordinary);
+          pending.ack(live);
+          pending.ack(live);
+          await Future<void>.delayed(Duration.zero);
+          expect(pending.closed, isFalse);
+          expect(cubit.state.isActive, isTrue);
+          pending.ack(
+            snapshot,
+            accepted: false,
+            reason: 'duplicate: already stored',
+          );
+          await stopped.timeout(const Duration(milliseconds: 750));
+          expect(pending.closed, isTrue);
+          expect(fast.closed, isTrue);
+          final events = await decryptEveryEvent(link, [pending]);
+          expect(events.last.updates.last.finished, isTrue);
+          expect(
+            events.last.updates.last.position.status,
+            paused ? SharePointStatus.paused : SharePointStatus.active,
+          );
+        },
+      );
+    }
+
+    for (final result in [
+      'refused',
+      'closed',
+      'silent',
+      'expired',
+      'new share',
+    ]) {
+      test('handles a terminal relay that is $result', () async {
+        final records = <String>[];
+        final logSubscription = Logger.root.onRecord.listen((record) {
+          final message = logs.logger.sanitize(record.message);
+          records.add(message);
+        });
+        addTearDown(logSubscription.cancel);
+        final pending = _FakeRelay(autoAck: false);
+        final next = _FakeRelay();
+        var connections = 0;
+        final timeout = result == 'silent'
+            ? const Duration(milliseconds: 150)
+            : const Duration(seconds: 2);
+        final cubit = buildCubit(
+          relayConnector: (_) async => connections++ == 0 ? pending : next,
+          publishFlushTimeout: timeout,
+        );
+        addTearDown(cubit.close);
+        await startRecording();
+        void Function()? expire;
+        final oldLink = (await runZoned(
+          cubit.start,
+          zoneSpecification: ZoneSpecification(
+            createTimer: (self, parent, zone, delay, callback) {
+              final timer = parent.createTimer(zone, delay, callback);
+              if (delay == LiveShareCubit.shareLifetime) {
+                expire = () {
+                  timer.cancel();
+                  callback();
+                };
+              }
+              return timer;
+            },
+          ),
+        ))!;
+        await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+        await Future<void>.delayed(Duration.zero);
+        final stopped = cubit.stop();
+        await Future<void>.delayed(Duration.zero);
+        expect(pending.closed, isFalse);
+
+        switch (result) {
+          case 'refused':
+            pending.ack(
+              pending.sent.last,
+              accepted: false,
+              reason:
+                  '\u202erate-limited: ${Event.deserialize(pending.sent.last).id} private test text',
+            );
+          case 'closed':
+            await pending.close();
+          case 'expired':
+            clock.advance(LiveShareCubit.shareLifetime);
+            expire!();
+          case 'new share':
+            final link = await cubit.start();
+            expect(link, isNotNull);
+            expect(link, isNot(oldLink));
+          case 'silent':
+            break;
+        }
+        await stopped.timeout(const Duration(milliseconds: 750));
+        expect(pending.closed, isTrue);
+        expect(
+          records.where(
+            (message) => message.startsWith('Live share terminal relay:'),
+          ),
+          [
+            'Live share terminal relay: relay.example '
+                '${result == 'refused' ? 'refused (rate-limited)' : 'no answer'}',
+          ],
+        );
+        if (result == 'silent') {
+          expect(
+            records,
+            contains('Timed out flushing the final live share update'),
+          );
+        }
+        if (result == 'new share') {
+          expect(next.closed, isFalse);
+          expect(cubit.state.connectedRelays, 1);
+          expect(cubit.state.isActive, isTrue);
+        } else {
+          expect(cubit.state.status, LiveShareStatus.idle);
+        }
+      });
+    }
+  });
+
   group('terminal relay reconnect', () {
     const connectedUrl = 'wss://connected.example';
     const disconnectedUrl = 'wss://disconnected.example';
@@ -1239,7 +1397,13 @@ void main() {
         final firstSnapshot = Completer<void>();
         final connectedEnd = Completer<void>();
         final lateClose = Completer<void>();
+        final replacementSent = Completer<void>();
+        var replacementFrames = 0;
         final replacement = _FakeRelay(
+          autoAck: false,
+          onSend: (_) {
+            if (++replacementFrames == 2) replacementSent.complete();
+          },
           onClose: () async {
             lateClose.complete();
           },
@@ -1303,7 +1467,6 @@ void main() {
 
         final stopped = cubit.stop();
         if (scenario == 'late') {
-          expect(await cubit.start(), isNull);
           expect(identical(cubit.stop(), stopped), isTrue);
         }
         if (scenario == 'expired') {
@@ -1314,6 +1477,14 @@ void main() {
           await connectedEnd.future.timeout(const Duration(milliseconds: 200));
           expect(replacement.sent, isEmpty);
           pending.complete(replacement);
+        }
+        if (scenario == 'reachable' || mix) {
+          await replacementSent.future.timeout(const Duration(seconds: 1));
+          expect(replacement.closed, isFalse);
+          replacement.ack(replacement.sent.first);
+          await Future<void>.delayed(Duration.zero);
+          expect(replacement.closed, isFalse);
+          replacement.ack(replacement.sent.last);
         }
         await stopped.timeout(const Duration(seconds: 1));
         expect(cubit.state.status, LiveShareStatus.idle);
@@ -1327,7 +1498,10 @@ void main() {
             scenario == 'expired' ||
             scenario == 'rejected') {
           expect(replacement.sent, isEmpty);
-          if (scenario == 'expired') expect(replacement.closed, isTrue);
+          if (scenario == 'expired') {
+            await lateClose.future.timeout(const Duration(seconds: 1));
+            expect(replacement.closed, isTrue);
+          }
           return;
         }
         if (scenario == 'late') {
@@ -1979,15 +2153,30 @@ void main() {
   });
 
   test('stopping the recording also stops the share', () async {
+    final sent = Completer<void>();
+    relay = _FakeRelay(
+      autoAck: false,
+      onSend: (_) {
+        if (relay.sent.length == 2) sent.complete();
+      },
+    );
     await startRecording();
     final cubit = buildCubit();
     addTearDown(cubit.close);
     await cubit.start();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+    await sent.future.timeout(const Duration(seconds: 1));
 
-    unawaited(recording.stop());
-    await Future<void>.delayed(const Duration(milliseconds: 60));
-
+    await recording.stop().timeout(const Duration(seconds: 1));
+    expect(recording.state.activity, isNull);
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.isActive, isTrue);
+    expect(relay.closed, isFalse);
+    expect(relay.sent, hasLength(4));
+    final stopped = cubit.stop();
+    relay.ack(relay.sent[2]);
+    relay.ack(relay.sent[3]);
+    await stopped.timeout(const Duration(seconds: 1));
     expect(cubit.state.isActive, isFalse);
     expect(relay.closed, isTrue);
   });
@@ -2020,6 +2209,7 @@ class _ManualRecording implements RecordingSession {
 
 class _FakeRelay implements LiveShareRelay {
   _FakeRelay({
+    this.autoAck = true,
     this.throwOnSend = false,
     this.onClose,
     this.onSend,
@@ -2031,12 +2221,16 @@ class _FakeRelay implements LiveShareRelay {
   final StreamController<String> _incoming;
   final List<String> sent = [];
   final bool throwOnSend;
+  final bool autoAck;
   final Future<void> Function()? onClose;
   final void Function(String)? onSend;
   int closeCalls = 0;
   bool closed = false;
 
   void addIncoming(String message) => _incoming.add(message);
+
+  void ack(String frame, {bool accepted = true, String reason = ''}) =>
+      addIncoming(_relayOk(accepted, reason, id: Event.deserialize(frame).id));
 
   @override
   Stream<String> get messages => _incoming.stream;
@@ -2046,6 +2240,7 @@ class _FakeRelay implements LiveShareRelay {
     if (closed) throw StateError('relay already closed');
     if (throwOnSend) throw StateError('relay send failed');
     sent.add(message);
+    if (autoAck) ack(message);
     onSend?.call(message);
   }
 

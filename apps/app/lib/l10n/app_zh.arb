@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "打开设置",
   "mapHoldStopProgress": "继续按住 · {seconds}",
   "liveSharePreparing": "准备中…",
-  "liveShareConnected": "直播已连接",
+  "liveShareConnected": "已连接",
   "liveShareDisconnected": "正在重新连接…",
   "liveShareConnecting": "正在连接…",
   "liveShareNotPublished": "尚未发布任何内容 — 在中继响应之前，链接将保持空白。",

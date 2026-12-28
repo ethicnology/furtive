@@ -9,6 +9,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:activities/activities.dart';
+import 'package:activities/testing.dart';
 import 'package:furtive/views/map_camera.dart';
 import 'package:furtive/app/bottom_navigation_widget.dart';
 import 'package:furtive/app/global.dart';
@@ -23,6 +24,7 @@ import 'package:furtive/features/activities/bloc/activities_event.dart';
 import 'package:furtive/features/activities/bloc/activities_state.dart';
 import 'package:furtive/features/activities/pages/activities_list_page.dart';
 import 'package:furtive/features/activities/pages/activity_detail_page.dart';
+import 'package:furtive/features/activities/import_activity_from_gpx_use_case.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/map/bloc/map_event.dart';
 import 'package:furtive/features/map/bloc/map_state.dart';
@@ -43,6 +45,11 @@ import 'package:furtive/features/settings/settings_page.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
 import 'package:furtive/l10n/app_localizations.dart';
 import 'package:geo/geo.dart';
+import 'package:location/location.dart';
+import 'package:location/testing.dart';
+import 'package:wall_clock/wall_clock.dart';
+
+import 'support/fakes.dart';
 
 class _Map extends Cubit<MapState> implements MapBloc {
   _Map(super.initialState);
@@ -261,7 +268,11 @@ void main() {
   final ceased = <({ActivityEntity activity, bool mapWasVisible})>[];
   setUp(ceased.clear);
 
-  Future<void> mount(WidgetTester tester, {ValueNotifier<int>? tab}) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    ValueNotifier<int>? tab,
+    Locale locale = const Locale('en'),
+  }) async {
     await tester.pumpWidget(
       MultiBlocProvider(
         providers: [
@@ -271,7 +282,7 @@ void main() {
           BlocProvider<LiveShareCubit>.value(value: sharing),
         ],
         child: MaterialApp(
-          locale: const Locale('en'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: MapPage(
@@ -561,7 +572,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Live connected'));
+      await tester.tap(find.text('Connected'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Stop'));
       await tester.pumpAndSettle();
@@ -569,6 +580,39 @@ void main() {
       expect(find.text('Share'), findsOneWidget);
     },
   );
+
+  for (final (locale, status, title) in [
+    ('en', 'Connected', 'Share live location'),
+    ('fr', 'Connecté', 'Partager la position en direct'),
+  ]) {
+    testWidgets('the connected button announces live sharing in $locale', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        sharing.update(
+          const LiveShareState(
+            status: LiveShareStatus.active,
+            connectedRelays: 1,
+            everConnected: true,
+          ),
+        );
+        await mount(tester, locale: Locale(locale));
+        await tester.pumpAndSettle();
+        final button = find.widgetWithText(FloatingActionButton, status);
+        expect(
+          tester.getSemantics(button),
+          isSemantics(
+            label: '$title\n$status',
+            isButton: true,
+            hasTapAction: true,
+          ),
+        );
+      } finally {
+        semantics.dispose();
+      }
+    });
+  }
 
   testWidgets('a link handed over before any relay answers says so', (
     tester,
@@ -614,7 +658,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Live connected'));
+    await tester.tap(find.text('Connected'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Share activity'));
     await tester.pumpAndSettle();
@@ -636,7 +680,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Live connected'));
+        await tester.tap(find.text('Connected'));
         await tester.pumpAndSettle();
         sharing.update(
           replaced
@@ -720,7 +764,11 @@ void main() {
       List<Completer<bool>> replies,
     })
   >
-  mountGuardedShell(WidgetTester tester) async {
+  mountGuardedShell(
+    WidgetTester tester, {
+    ActivityEntity? initialActivity,
+    ActivitiesBloc? activitiesSource,
+  }) async {
     Global.app = PackageInfo(
       appName: 'Furtive',
       packageName: 'com.ethicnology.furtive',
@@ -745,7 +793,7 @@ void main() {
       return result.future;
     });
     final preferences = _OptedIn();
-    recording.update(RecordingState(activity: activity()));
+    recording.update(RecordingState(activity: initialActivity ?? activity()));
     final controller = LockScreenController(
       recording: _WatchRecording(recording),
       preferences: preferences,
@@ -764,7 +812,9 @@ void main() {
         providers: [
           BlocProvider<MapBloc>.value(value: map),
           BlocProvider<RecordingBloc>.value(value: recording),
-          BlocProvider<ActivitiesBloc>.value(value: activities),
+          BlocProvider<ActivitiesBloc>.value(
+            value: activitiesSource ?? activities,
+          ),
           BlocProvider<LiveShareCubit>.value(value: sharing),
         ],
         child: MaterialApp(
@@ -774,7 +824,16 @@ void main() {
           locale: const Locale('en'),
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: BottomNavigationWidget(mapView: renderer, lockScreen: guard),
+          home: BottomNavigationWidget(
+            mapView: renderer,
+            lockScreen: guard,
+            stoppedActivityDetailBuilder: (activity) => ActivityDetailPage(
+              activity: activity,
+              mapView: _Renderer(),
+              loadMapStyle: () async => null,
+              loadMilestoneInterval: () async => 1,
+            ),
+          ),
         ),
       ),
     );
@@ -787,6 +846,108 @@ void main() {
       replies: replies,
     );
   }
+
+  testWidgets('Undo survives the return to the idle map after holding Stop', (
+    tester,
+  ) async {
+    final db = inMemoryDatabase();
+    final clock = FixedClock(started);
+    final repo = ActivityRepository(
+      local: ActivityLocalDataSource(db: db, clock: clock),
+      clock: clock,
+    );
+    final location = FakeLocationRepository(currentLocation: position);
+    final session = RecordingSession(
+      activities: repo,
+      score: ScoreActivityUseCase(activities: repo, clock: clock),
+      ensureBackgroundTracking: EnsureBackgroundTrackingUseCase(
+        location: location,
+      ),
+      clock: clock,
+    );
+    final activitiesSource = ActivitiesBloc(
+      activities: repo,
+      importGpx: ImportActivityFromGpxUseCase(activities: repo),
+    );
+    addTearDown(db.close);
+    addTearDown(location.dispose);
+    addTearDown(session.close);
+    addTearDown(activitiesSource.close);
+    await tester.runAsync(() async {
+      await session.start();
+      await session.score(position);
+      clock.advance(const Duration(seconds: 5));
+    });
+    final id = session.state.activity!.id;
+    final shell = await mountGuardedShell(
+      tester,
+      initialActivity: session.state.activity,
+      activitiesSource: activitiesSource,
+    );
+    await tester.pumpAndSettle();
+    expect(shell.flags.last, isTrue);
+    final stop = find.byType(HoldToConfirmButton).hitTestable();
+    expect(stop, findsOneWidget);
+    final gesture = await tester.startGesture(tester.getCenter(stop));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.byType(LinearProgressIndicator), findsOneWidget);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    await gesture.up();
+    expect(recording.events.whereType<StopRecording>(), hasLength(1));
+    // Bridge the widget's command to the real store without mixing the
+    // animation's fake clock and Drift's asynchronous stop transaction.
+    final saved = (await tester.runAsync(() async {
+      await session.stop();
+      return repo.fetchSingle(id);
+    }))!;
+    recording.update(const RecordingState());
+    await tester.pumpAndSettle();
+    expect(saved.stoppedAt, isNotNull);
+    expect(shell.prompts, [false]);
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(ActivityDetailPage), findsOneWidget);
+    expect(shell.flags.last, isFalse);
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Delete activity'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ActivityDetailPage), findsNothing);
+    expect(find.byType(MapPage).hitTestable(), findsOneWidget);
+    expect(await tester.runAsync(repo.fetchSummaries), isEmpty);
+    final undo = find.widgetWithText(SnackBarAction, 'Undo').hitTestable();
+    expect(undo, findsOneWidget, reason: 'the detail just popped onto the map');
+
+    // Android may briefly lose focus without locking when the shade opens.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump(const Duration(seconds: 5));
+    expect(undo, findsOneWidget);
+    await tester.tap(undo);
+    await tester.pumpAndSettle();
+    expect(
+      (await tester.runAsync(() => repo.fetchSingle(id)))!.stoppedAt,
+      saved.stoppedAt,
+    );
+    expect(shell.flags.last, isFalse);
+
+    shell.guard.messengerKey.currentState!.showSnackBar(
+      const SnackBar(content: Text('Activity history error')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Activity history error'), findsOneWidget);
+    // Starting a recording arms the keyguard flag without a route change.
+    recording.update(RecordingState(activity: activity()));
+    await tester.pumpAndSettle();
+    expect(shell.flags.last, isTrue);
+    expect(find.text('Activity history error'), findsNothing);
+  });
 
   testWidgets('guarded live share keeps its snackbar and Stop action', (
     tester,
@@ -801,7 +962,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Live connected'));
+    await tester.tap(find.text('Connected'));
     shell.replies.single.complete(true);
     await tester.pumpAndSettle();
     shell.guard.messengerKey.currentState!.showSnackBar(
@@ -817,6 +978,31 @@ void main() {
     await tester.pump(const Duration(seconds: 9));
     await tester.tap(find.widgetWithText(SnackBarAction, 'Stop'));
     expect(sharing.stopped, 1);
+  });
+
+  testWidgets('live-share reminder expires without stopping the share', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    sheet.status = ShareResultStatus.dismissed;
+    sharing.update(
+      const LiveShareState(
+        status: LiveShareStatus.active,
+        link: 'https://viewer.example/share/#v1.test',
+        connectedRelays: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connected'));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share activity'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SnackBarAction, 'Stop'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SnackBarAction, 'Stop'), findsNothing);
+    expect(sharing.stopped, 0);
   });
 
   testWidgets('activity Undo survives temporary loss of window focus', (

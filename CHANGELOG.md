@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Live Share keeps using relays that offer optional authentication.** The app and viewer no longer mistake a NIP-42 challenge for a refusal.
 - **Live positions stay publishable at full sensor precision.** The app rounds values only for sharing and omits unusable altitude or accuracy readings without losing the position.
 - **The viewer catches up after a long absence.** Returning to the tab refreshes live updates without interrupting a relay's retry delay.
-- **An ended share keeps its final position when the last update reaches a relay.** Someone opening the link later can still see where the share ended.
+- **Ending a live share waits briefly for relay confirmation of the final update and snapshot.** A viewer opening the link later can see where the share ended when a relay stored the snapshot.
 - **The viewer fits better in landscape.** Controls respect the screen's safe areas without squeezing the map unnecessarily.
 - **Undo remains available after opening the Android notification shade.** Returning to the activity list no longer dismisses the pending Undo.
 - **GPX imports keep their track distance when reopened.** Tracks with missing or implausible elevation readings can still be imported.
@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Switching share links in the same tab loads the new track.** Finished shares stop listening to relays after allowing the final snapshot to arrive.
 - **Offline map storage errors are visible.** Failed refreshes, deletions and cache clears no longer go unreported.
 - **Deleting a kept map area asks for confirmation.**
+- **Deleting a kept map area no longer stops when part of it is already gone.** The rest of the area is removed on the first attempt.
+- **Fixed missing progress reports for offline downloads on Android.** If a download stops making progress or ends incomplete, the app shows an error and lets you start it again.
+- **Temporary action messages expire.** Activity deletion offers Undo for six seconds, and the live-share reminder offers Stop for ten seconds.
 - **Pausing freezes the shared location.** Live Share shows the last active position instead of positions recorded during the pause. The recorder also checks fixes delivered after resume to keep late pause fixes out of the share, active statistics and GPX export.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
