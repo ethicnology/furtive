@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The live-share web viewer now uses vector maps.** The public viewer draws Protomaps tiles from `maps.bullbitcoin.com`; the track still works with the map off or unavailable. Self-hosters must replace raster tile URLs with Protomaps-compatible `.mvt` tiles.
 
 ### Fixed
+- **Live Share keeps using relays that offer optional authentication.** The app and viewer no longer mistake a NIP-42 challenge for a refusal.
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.

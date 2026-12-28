@@ -479,14 +479,11 @@ class LiveViewer {
       _reconnectBackoffs[url]!.receivedFrame(_startup.elapsed);
       _setRelay(url, true);
     }
-    if (message.messageType == MessageType.auth) {
-      _rejectRelay(url, 'auth-required: NIP-42 is not supported');
-      return;
-    }
     if (message.messageType == MessageType.notice) {
       if (current) _setRelay(url, true);
       return;
     }
+    // A NIP-42 challenge alone is neither service nor a refusal. Ignore it.
     if (message.messageType != MessageType.event) return;
 
     final event = message.message as Event;

@@ -41,7 +41,7 @@ class LiveShareState {
   final int totalRelays;
   final int rejectedRelays;
 
-  /// Whether any relay has accepted this share since it started.
+  /// Whether any relay connection has opened since the share started.
   ///
   /// Separate from [connectedRelays] because zero connections means two
   /// different things to whoever is watching: a link that has never reached
@@ -503,14 +503,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     if (_session != session || raw.length > 64 * 1024) return;
     try {
       final message = Message.deserialize(raw);
-      if (message.messageType == MessageType.auth) {
-        _rejectRelay(
-          session,
-          url,
-          'Relay requires unsupported NIP-42 auth: $url',
-        );
-        return;
-      }
+      // A NIP-42 challenge does not by itself refuse anonymous publishing.
       if (message.messageType != MessageType.ok) return;
       final result = message.message as CommandResult;
       if (result.status || result.message.startsWith('duplicate:')) return;

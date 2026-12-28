@@ -397,7 +397,7 @@ at the connection level. **Relay failure is the normal case**, so:
   currency. Pay it for the addressable event only; a per-position PoW on battery
   is not worth it.
 
-Two defaults ship in the build configuration. Distributors can replace them with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Identical entries after trimming whitespace are used only once, in first-occurrence order. There is no identity to authenticate with, so NIP-42 is not available to this feature.
+Two defaults ship in the build configuration. Distributors can replace them with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Identical entries after trimming whitespace are used only once, in first-occurrence order. The publisher and viewer ignore NIP-42 `AUTH` challenges without authenticating. A challenge does not count as service in the viewer; a permanent refusal is handled only from a rejected `OK` for the publisher or a `CLOSED` subscription for the viewer.
 
 ## Boundaries in the app
 
