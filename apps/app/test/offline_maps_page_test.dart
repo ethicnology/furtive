@@ -1,4 +1,5 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
+
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -8,6 +9,7 @@ import 'package:furtive/features/offline_maps/offline_maps_page.dart';
 import 'package:furtive/l10n/app_localizations.dart';
 import 'package:geo/geo.dart';
 import 'package:map_view/map_view.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:ui_kit/ui_kit.dart';
 
 /// The screen owns none of the work, so the cubit is the whole seam: every
@@ -69,6 +71,30 @@ class _RegionStore extends Fake implements OfflineTiles {
   };
   final deletes = <int>[];
   bool refuse = false;
+
+  final attempts = <StreamController<OfflineProgress>>[];
+  Future<void> Function()? cancelDownload;
+
+  @override
+  Stream<OfflineProgress> download({
+    required String styleUrl,
+    required GeoBounds bounds,
+    required double minZoom,
+    required double maxZoom,
+    required String name,
+    String key = '',
+  }) {
+    final controller = StreamController<OfflineProgress>(
+      onCancel: () async => cancelDownload?.call(),
+    );
+    attempts.add(controller);
+    regions[attempts.length + 2] = OfflineArea(
+      id: attempts.length + 2,
+      name: name,
+      key: key,
+    );
+    return controller.stream;
+  }
 
   @override
   Future<List<OfflineArea>> list() async => regions.values.toList();
@@ -138,6 +164,133 @@ void main() {
   }
 
   const idle = OfflineMapsState(loading: false, storageBytes: 1048576);
+
+  group('download watchdog', () {
+    late _RegionStore store;
+    late OfflineMapsCubit running;
+
+    void watchdogTest(
+      String description,
+      Future<void> Function(WidgetTester) body,
+    ) {
+      testWidgets(description, (tester) async {
+        const paths = MethodChannel('plugins.flutter.io/path_provider');
+        final messenger = tester.binding.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(paths, (_) async => null);
+        addTearDown(() => messenger.setMockMethodCallHandler(paths, null));
+        store = _RegionStore();
+        running = OfflineMapsCubit(tiles: store);
+        try {
+          await body(tester);
+        } finally {
+          await tester.pumpWidget(const SizedBox.shrink());
+          if (!running.isClosed) await running.close();
+          for (final attempt in store.attempts) {
+            if (!attempt.isClosed) unawaited(attempt.close());
+          }
+        }
+      });
+    }
+
+    Future<void> start() => running.download(
+      styleUrl: 'https://tiles.example/style.json',
+      bounds: const GeoBounds(west: 0, south: 0, east: 1, north: 1),
+      minZoom: 10,
+      maxZoom: 15,
+      name: '10 km',
+      key: 'watchdog',
+    );
+
+    const limit = Duration(seconds: 60);
+
+    watchdogTest('silent stall shows the error and enables Download', (
+      tester,
+    ) async {
+      await pump(tester, using: running);
+      await start();
+      store.attempts.single.add(_progress(regionId: 3));
+      await tester.pump();
+      final button = find.widgetWithText(ElevatedButton, 'Download').first;
+      expect(tester.widget<ElevatedButton>(button).onPressed, isNull);
+      await tester.pump(const Duration(seconds: 59));
+      expect(running.isDownloading, isTrue);
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+      expect(find.text('Download failed'), findsOneWidget);
+      expect(tester.widget<ElevatedButton>(button).onPressed, isNotNull);
+      expect(running.isDownloading, isFalse);
+      expect(running.state.areas.map((area) => area.id), contains(3));
+      expect(store.deletes, isEmpty);
+      expect(store.attempts, hasLength(1));
+    });
+
+    watchdogTest('slow tile or byte gains reset the watchdog', (tester) async {
+      await start();
+      for (final update in [
+        _progress(done: 0, bytes: 1),
+        _progress(done: 1, bytes: 1),
+        _progress(done: 1, bytes: 2),
+      ]) {
+        await tester.pump(const Duration(seconds: 59));
+        store.attempts.single.add(update);
+        await tester.pump();
+        expect(running.isDownloading, isTrue);
+        expect(running.state.failed, isFalse);
+      }
+      await tester.pump(const Duration(seconds: 59));
+      store.attempts.single.add(_progress(done: 1, bytes: 2));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(running.state.failed, isTrue);
+    });
+
+    watchdogTest('stream done without completion reports failure', (
+      tester,
+    ) async {
+      await start();
+      unawaited(store.attempts.single.close());
+      await tester.pump();
+      expect(running.state.failed, isTrue);
+      expect(running.isDownloading, isFalse);
+    });
+
+    watchdogTest('manual restart waits for cancel, then sweeps on success', (
+      tester,
+    ) async {
+      final cancelled = Completer<void>();
+      store.cancelDownload = () => cancelled.future;
+      await start();
+      store.attempts.single.add(_progress(regionId: 3));
+      await tester.pump();
+      try {
+        await tester.pump(limit);
+        await start();
+        expect(store.attempts, hasLength(1));
+      } finally {
+        cancelled.complete();
+      }
+      await tester.pump();
+      expect(running.state.failed, isTrue);
+      expect(store.deletes, isEmpty);
+      await start();
+      expect(store.attempts, hasLength(2));
+      store.attempts.last.add(_progress(complete: true, regionId: 4));
+      await tester.pump();
+      expect(running.state.failed, isFalse);
+      expect(store.deletes, [3]);
+      expect(running.state.areas.map((area) => area.id), contains(4));
+      await tester.pump(limit);
+      expect(running.state.failed, isFalse);
+    });
+
+    watchdogTest('closing leaves no watchdog timer', (tester) async {
+      await start();
+      await running.close();
+      // The widget binding fails this test if a timer is still pending.
+      expect(running.isClosed, isTrue);
+      expect(running.state.failed, isFalse);
+    });
+  });
 
   testWidgets('the store is opened once, and a spinner stands in until it is', (
     tester,

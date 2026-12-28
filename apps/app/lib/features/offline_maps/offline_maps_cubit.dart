@@ -101,6 +101,13 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
   OfflineTiles? _tiles;
   OfflineLedger? _ledger;
   StreamSubscription<OfflineProgress>? _download;
+  Future<void>? _stopping;
+  Timer? _watchdog;
+  bool _closing = false;
+
+  // Allow a slow start for style, sprite and glyph requests. Completed
+  // resources and bytes count, not just tiles.
+  static const _stallAfter = Duration(seconds: 60);
 
   /// The identity of the download in flight, kept so its leftovers can be
   /// swept once it finishes.
@@ -199,11 +206,25 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
     required String key,
   }) async {
     final tiles = _tiles;
-    if (tiles == null || isDownloading) return;
+    if (tiles == null || isDownloading || _closing) return;
     _downloadKey = key;
     _downloadRegionId = null;
     _lastRecorded = null;
     emit(state.copyWith(clearDownload: true, failed: false));
+    var mostTiles = 0;
+    var mostBytes = 0;
+    void armWatchdog() {
+      _watchdog?.cancel();
+      _watchdog = Timer(_stallAfter, () {
+        unawaited(
+          _failDownload(
+            TimeoutException('No offline download progress', _stallAfter),
+            StackTrace.current,
+          ),
+        );
+      });
+    }
+
     _download = tiles
         .download(
           styleUrl: styleUrl,
@@ -215,7 +236,7 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
         )
         .listen(
           (progress) {
-            if (isClosed) return;
+            if (_stopping != null || _closing) return;
             _downloadRegionId ??= progress.regionId;
             emit(
               state.copyWith(
@@ -225,21 +246,38 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
             if (progress.isComplete) {
               unawaited(_finish(progress));
             } else {
+              if (progress.tilesDone > mostTiles ||
+                  progress.bytes > mostBytes) {
+                if (progress.tilesDone > mostTiles) {
+                  mostTiles = progress.tilesDone;
+                }
+                if (progress.bytes > mostBytes) mostBytes = progress.bytes;
+                armWatchdog();
+              }
               unawaited(_recordProgress(key, progress));
             }
           },
-          onError: (Object error, StackTrace stack) {
-            logs.severe('Offline download', error: error, trace: stack);
-            if (isClosed) return;
-            unawaited(_stop());
-            emit(state.copyWith(clearDownload: true, failed: true));
-            // A download that failed part way still wrote tiles, and the
-            // region it wrote them into is on the device. Without this the
-            // screen keeps saying nothing is kept, and offers no way to
-            // delete what is.
-            unawaited(refresh());
-          },
+          onError: (Object error, StackTrace stack) =>
+              unawaited(_failDownload(error, stack)),
+          onDone: () => unawaited(
+            _failDownload(
+              StateError('Offline download ended before completion'),
+              StackTrace.current,
+            ),
+          ),
         );
+    armWatchdog();
+  }
+
+  Future<void> _failDownload(Object error, StackTrace stack) async {
+    if (_stopping != null || _closing) return;
+    logs.severe('Offline download', error: error, trace: stack);
+    await _stop();
+    if (_closing) return;
+    _clearDownload();
+    emit(state.copyWith(clearDownload: true, failed: true));
+    // Keep any partial region visible and available for deletion or a later sweep.
+    await refresh();
   }
 
   /// Writes what the running download has cost so far, at most every
@@ -267,6 +305,7 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
     final key = _downloadKey;
     final finishedRegion = _downloadRegionId ?? progress.regionId;
     await _stop();
+    if (_closing) return;
     try {
       if (key != null) {
         // The only moment the size exists: no region reports it afterwards.
@@ -292,19 +331,34 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
       // with every button disabled behind it.
       logs.warning('Offline sweep', error: error, trace: stack);
     } finally {
-      if (!isClosed) {
+      if (!_closing) {
+        _clearDownload();
         emit(state.copyWith(clearDownload: true));
         await refresh();
       }
     }
   }
 
-  Future<void> _stop() async {
-    final download = _download;
+  Future<void> _stop() {
+    _watchdog?.cancel();
+    _watchdog = null;
+    return _stopping ??= _cancelDownload();
+  }
+
+  Future<void> _cancelDownload() async {
+    try {
+      // On iOS, cancelling the subscription does not stop the native download.
+      await _download?.cancel();
+    } on Object catch (error, stack) {
+      logs.warning('Cancel offline download', error: error, trace: stack);
+    }
+  }
+
+  void _clearDownload() {
     _download = null;
+    _stopping = null;
     _downloadKey = null;
     _downloadRegionId = null;
-    await download?.cancel();
   }
 
   void failureReported() {
@@ -359,11 +413,9 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
 
   @override
   Future<void> close() async {
-    // Cancelled here as well as in _stop, where the analyzer cannot see it.
-    // Reaching this at all means the process is going away: nothing else
-    // closes a cubit the locator owns.
-    await _download?.cancel();
+    _closing = true;
     await _stop();
+    _clearDownload();
     _tiles?.dispose();
     return super.close();
   }
