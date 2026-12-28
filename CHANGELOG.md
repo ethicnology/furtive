@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **Live Share keeps using relays that offer optional authentication.** The app and viewer no longer mistake a NIP-42 challenge for a refusal.
+- **Live positions stay publishable at full sensor precision.** The app rounds values only for sharing and omits unusable altitude or accuracy readings without losing the position.
+- **The viewer catches up after a long absence.** Returning to the tab refreshes live updates without interrupting a relay's retry delay.
+- **An ended share keeps its final position.** The final saved update can show the ended state even to someone who opens the link later.
+- **The viewer fits better in landscape.** Controls respect the screen's safe areas without squeezing the map unnecessarily.
+- **Undo remains available after opening the Android notification shade.** Returning to the activity list no longer dismisses the pending Undo.
+- **Invalid GPX tracks are refused before import.** Implausible altitude or distance no longer produces broken statistics or an excessive number of splits.
+- **Undo restores the renamed activity.** Deleting an activity after renaming it no longer brings back its old name.
+- **Live Share keeps working after a binary relay message.** The app and viewer ignore the message, and the viewer cancels oversized map tile downloads.
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
