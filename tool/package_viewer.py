@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Package the static viewer with verified Leaflet and hashed app assets."""
+"""Package the static viewer with verified vendor and hashed app assets."""
 
 import argparse
 import hashlib
 import os
+import re
 import sys
 import urllib.request
 from pathlib import Path
 from urllib.parse import urlsplit
 
 LEAFLET_BASE = "https://unpkg.com/leaflet@1.9.4/dist"
+LEAFLET_LICENSE_DIGEST = "53e8dc25862014e4324741ca18fbe3611e11d42ef69f59f86ea8c5389647d4cb"
 LEAFLET_ASSETS = {
     "leaflet.js": "db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a",
     "leaflet.css": "a7837102824184820dfa198d1ebcd109ff6d0ff9a2672a074b9a1b4d147d04c6",
@@ -24,21 +26,16 @@ LEAFLET_ASSETS = {
 # The exact directive index.html ships. Matched literally so that a CSP edit
 # which renames or reorders it fails the build instead of silently producing a
 # viewer whose basemap is blocked at runtime.
-CSP_IMG_DIRECTIVE = "img-src 'self' data:"
+CSP_CONNECT_DIRECTIVE = "connect-src 'self' wss:"
+PROTOMAPS_BUNDLE = "protomaps-leaflet.js"
+PROTOMAPS_DIGEST = "26af014f7b1af308ec120b791cff76657bb9c3383633b52033e6edf9e5e4cdb5"
 
-DEFAULT_TILE_URL = "/tiles/{z}/{x}/{y}.png"
-
-# Tile hosts whose usage policy requires a Referer from a website, keyed to the
-# referrer policy index.html must therefore carry.
-#
-# The OSM Foundation's policy says outright: "for websites, ensure the Referer
-# header is present and accurate". It enforces that by serving a 6987-byte
-# "access denied" PNG under **HTTP 200** — measured, not assumed. Leaflet would
-# paint it, fire `tileload`, and the viewer would hide its spinner over a map of
-# refusal tiles with nothing in the code able to tell. Reverting index.html to
-# `no-referrer` must therefore break the build, not the deployment.
-REFERER_REQUIRING_TILE_HOSTS = frozenset({"tile.openstreetmap.org"})
-REFERRER_META = '<meta name="referrer" content="strict-origin">'
+DEFAULT_TILE_URL = "/tiles/{z}/{x}/{y}.mvt"
+DNS_LABEL = r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?"
+TILE_AUTHORITY = re.compile(
+    rf"(?P<host>{DNS_LABEL}(?:\.{DNS_LABEL})*\.?|\[[0-9a-fA-F:.]+\])"
+    r"(?::(?P<port>[0-9]{1,5}))?"
+)
 
 
 def digest(data: bytes) -> str:
@@ -48,39 +45,30 @@ def digest(data: bytes) -> str:
 def tile_origin(tile_url: str) -> str | None:
     """Origin the CSP must additionally allow, or None when tiles are same-origin.
 
-    A relative URL needs nothing: `img-src 'self'` already covers it. An absolute
+    A relative URL needs nothing: `connect-src 'self'` already covers it. An absolute
     one is a third-party basemap, and every visitor discloses the area they look
     at to that host, so it has to be named explicitly rather than waved through
     with a wildcard.
     """
-    parts = urlsplit(tile_url)
+    if tile_url.startswith("//") or re.search(r"[\s\\\x00-\x1f\x7f]", tile_url):
+        raise RuntimeError("tile URL must be relative or HTTPS without whitespace or backslashes")
+    try:
+        parts = urlsplit(tile_url)
+    except ValueError as error:
+        raise RuntimeError("tile host must be a literal hostname with an optional valid port") from error
     if not parts.scheme and not parts.netloc:
         return None
     if parts.scheme != "https" or not parts.netloc:
-        raise RuntimeError(f"tile URL must be relative or HTTPS: {tile_url}")
-    # A '{s}' subdomain placeholder would need a CSP wildcard, which grants far
-    # more than one basemap host. Refuse rather than widen the policy silently.
-    if "{" in parts.netloc:
-        raise RuntimeError(f"tile host must be literal, not templated: {parts.netloc}")
+        raise RuntimeError("tile URL must be relative or HTTPS")
+    # The authority is inserted into an HTML CSP attribute. Only a literal host
+    # and port may cross that boundary, not CSP syntax or URL credentials.
+    authority = TILE_AUTHORITY.fullmatch(parts.netloc)
+    if not authority or len(authority["host"].rstrip(".")) > 253:
+        raise RuntimeError("tile host must be a literal hostname with an optional valid port")
+    port = authority["port"]
+    if port is not None and not 1 <= int(port) <= 65535:
+        raise RuntimeError("tile host port must be between 1 and 65535")
     return f"https://{parts.netloc}"
-
-
-def require_referer(tile_url: str, index_html: str) -> None:
-    """Refuse a basemap that needs a Referer against an index.html that sends none.
-
-    The failure this prevents is silent on both sides: the tile host answers 200
-    and the viewer renders what it is given, so neither a build log nor a browser
-    console would show anything wrong.
-    """
-    host = urlsplit(tile_url).netloc
-    if host not in REFERER_REQUIRING_TILE_HOSTS:
-        return
-    if REFERRER_META not in index_html:
-        raise RuntimeError(
-            f"{host} requires a Referer from a website and answers a blocked "
-            f"tile under HTTP 200 without one, so index.html must carry "
-            f"{REFERRER_META!r}"
-        )
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -120,36 +108,65 @@ def main() -> int:
 
     root = Path(__file__).resolve().parent.parent
     output = Path(args.build_directory).resolve()
+    try:
+        origin = tile_origin(args.tile_url)
+        if not urlsplit(args.tile_url).path.endswith(".mvt"):
+            parser.error("the vector basemap requires an MVT (.mvt) tile URL")
+    except RuntimeError as error:
+        parser.error(str(error))
+    vendored = root / "apps" / "viewer" / "web" / "vendor"
+    bundle = (vendored / PROTOMAPS_BUNDLE).read_bytes()
+    if digest(bundle) != PROTOMAPS_DIGEST:
+        raise RuntimeError("Protomaps bundle SHA-256 mismatch")
+    leaflet_license = (vendored / "leaflet.LICENSE").read_bytes()
+    if digest(leaflet_license) != LEAFLET_LICENSE_DIGEST:
+        raise RuntimeError("Leaflet license SHA-256 mismatch")
     compiled = output / "main.dart.js"
     if not compiled.is_file():
         print(f"compiled viewer is missing: {compiled}", file=sys.stderr)
         return 1
 
     script = compiled.read_bytes()
-    styles = (root / "apps/viewer/web/styles.css").read_bytes()
+    web = root / "apps/viewer/web"
+    styles = (web / "styles.css").read_bytes()
+    adapter = (web / "basemap.js").read_bytes()
     script_name = f"main.{digest(script)[:12]}.js"
     styles_name = f"styles.{digest(styles)[:12]}.css"
+    adapter_name = f"basemap.{digest(adapter)[:12]}.js"
     write_atomic(output / script_name, script)
     write_atomic(output / styles_name, styles)
+    write_atomic(output / adapter_name, adapter)
     compiled.unlink()
 
-    template = (root / "apps/viewer/web/index.html").read_text(encoding="utf-8")
-    index = template.replace("styles.css", styles_name).replace(
-        "main.dart.js", script_name
+    template = (web / "index.html").read_text(encoding="utf-8")
+    index = (
+        template.replace("styles.css", styles_name)
+        .replace("main.dart.js", script_name)
+        .replace("basemap.js", adapter_name)
     )
-    origin = tile_origin(args.tile_url)
+    directive = f"{CSP_CONNECT_DIRECTIVE};"
+    if index.count(directive) != 1:
+        raise RuntimeError("index.html no longer carries the expected connect-src")
     if origin is not None:
-        if CSP_IMG_DIRECTIVE not in index:
-            raise RuntimeError("index.html no longer carries the expected img-src")
-        index = index.replace(CSP_IMG_DIRECTIVE, f"{CSP_IMG_DIRECTIVE} {origin}")
-    require_referer(args.tile_url, index)
+        index = index.replace(directive, f"{CSP_CONNECT_DIRECTIVE} {origin};")
     write_atomic(output / "index.html", index.encode("utf-8"))
 
     vendor = output / "vendor"
     for relative, expected in LEAFLET_ASSETS.items():
         download_verified(relative, expected, vendor / relative)
+    write_atomic(vendor / "leaflet.LICENSE", leaflet_license)
+    write_atomic(vendor / PROTOMAPS_BUNDLE, bundle)
+    for name in ("protomaps-leaflet.LICENSE", "THIRD_PARTY_NOTICES"):
+        write_atomic(vendor / name, (vendored / name).read_bytes())
+    fonts = root / "apps/app/assets/fonts"
+    for name in ("SpaceGrotesk-Variable.ttf", "SpaceGrotesk-OFL.txt"):
+        write_atomic(vendor / name, (fonts / name).read_bytes())
 
-    for pattern, current in (("main.*.js", script_name), ("styles.*.css", styles_name)):
+    for pattern, current in (
+        ("main.*.js", script_name),
+        ("styles.*.css", styles_name),
+        ("basemap.*.js", adapter_name),
+    ):
         for obsolete in output.glob(pattern):
             if obsolete.name != current:
                 obsolete.unlink()

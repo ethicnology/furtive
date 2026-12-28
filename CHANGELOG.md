@@ -9,11 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Default builds no longer require a `PROTOMAPS_KEY`.
+- **Directions in the live-share viewer.** On Android and iOS, open the last known position in an external maps app.
 
 ### Changed
 - **Older keyless builds were tileless; this one isn't by default.** With `mapTilesEnabled` on by default, the app requests the areas of the map you view from `maps.bullbitcoin.com`. Switch off “Map tiles” in Settings → Preferences to make zero tile requests.
 - **Download offline areas again** if they were saved under 1.4's Protomaps style URL. Those downloads are tied to the old style, not the new basemap.
 - Distributors can still set `PROTOMAPS_URL` to a custom style URL, with `PROTOMAPS_KEY` if needed, or set `PROTOMAPS_URL=none` for a tileless build.
+- **The live-share web viewer now uses vector maps.** The public viewer draws Protomaps tiles from `maps.bullbitcoin.com`; the track still works with the map off or unavailable. Self-hosters must replace raster tile URLs with Protomaps-compatible `.mvt` tiles.
 
 ### Fixed
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.

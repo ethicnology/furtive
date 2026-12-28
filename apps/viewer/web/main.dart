@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:js_interop';
 
 import 'package:furtive_share/furtive_share.dart';
@@ -11,6 +10,8 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 const _shareKinds = [shareLiveKind, shareLastKnownKind];
 const _maxSeenEvents = 4096;
 const _maxRelayFrameCharacters = 64 * 1024;
+const _relayRefreshAfterHidden = Duration(seconds: 15);
+typedef _RelayFrame = (WebSocketChannel, String);
 
 /// Where the basemap comes from, fixed at compile time.
 ///
@@ -18,7 +19,7 @@ const _maxRelayFrameCharacters = 64 * 1024;
 /// own origin, so the browser contacts no third party and the CSP stays as
 /// narrow as it can be. Pointing this at a public basemap is a deliberate
 /// privacy trade — tile requests disclose the area being watched to whoever
-/// serves them — and `tool/package_viewer.py` then has to widen `img-src` to
+/// serves them — and `tool/package_viewer.py` then has to widen `connect-src` to
 /// match. See docs/SHARE-TRACKING.md.
 ///
 /// Whatever it points at must be **keyless**. A key compiled into a viewer that
@@ -28,31 +29,41 @@ const _maxRelayFrameCharacters = 64 * 1024;
 /// even though the CDN still answers unauthenticated requests today.
 const _tileUrlTemplate = String.fromEnvironment(
   'TILE_URL',
-  defaultValue: '/tiles/{z}/{x}/{y}.png',
+  defaultValue: '/tiles/{z}/{x}/{y}.mvt',
 );
 
 @JS('L.map')
 external LeafletMap _createMap(String elementId, JSAny options);
 
-@JS('L.tileLayer')
-external LeafletTileLayer _createTileLayer(String url, JSAny options);
+@JS('createViewerBasemap')
+external LeafletTileLayer _createTileLayer(
+  LeafletMap map,
+  String url,
+  JSFunction onUnavailable,
+);
 
 @JS('L.polyline')
 external LeafletLayer _createPolyline(JSArray<JSAny> points, JSAny options);
 
-@JS('L.circleMarker')
-external LeafletMarker _createCircleMarker(
-  JSArray<JSNumber> point,
-  JSAny options,
-);
+@JS('L.marker')
+external LeafletMarker _createMarker(JSArray<JSNumber> point, JSAny options);
+
+@JS('L.divIcon')
+external JSObject _createDivIcon(JSAny options);
 
 extension type LeafletMap(JSObject _) implements JSObject {
   external LeafletMap setView(JSArray<JSNumber> center, double zoom);
   external LeafletMap fitBounds(JSArray<JSAny> bounds, JSAny options);
   external LeafletMap panTo(JSArray<JSNumber> center, JSAny options);
+  external LeafletMap invalidateSize(JSAny options);
   external LeafletMap removeLayer(JSObject layer);
   external LeafletBounds getBounds();
   external LeafletMap on(String event, JSFunction callback);
+  external LeafletAttribution get attributionControl;
+}
+
+extension type LeafletAttribution(JSObject _) implements JSObject {
+  external void setPosition(String position);
 }
 
 extension type LeafletBounds(JSObject _) implements JSObject {
@@ -66,7 +77,6 @@ extension type LeafletLayer(JSObject _) implements JSObject {
 
 extension type LeafletTileLayer(JSObject _) implements JSObject {
   external LeafletTileLayer addTo(LeafletMap map);
-  external LeafletTileLayer on(String event, JSFunction callback);
 }
 
 extension type LeafletMarker(JSObject _) implements JSObject {
@@ -89,9 +99,7 @@ class LiveViewer {
   final _relayUp = <String, bool>{};
   final _rejectedRelays = <String>{};
   final _relayMessages = <String, String>{};
-  final _frameQueues = <String, ListQueue<String>>{};
-  final _frameLimiters = <String, RelayIngressLimiter>{};
-  final _drainingRelays = <String>{};
+  final _relayIngress = <String, RelayIngressQueue<_RelayFrame>>{};
   final _lineLayers = <LeafletLayer>[];
 
   late final web.HTMLElement _loading = _element('map-loading');
@@ -100,14 +108,24 @@ class LiveViewer {
   late final web.HTMLElement _fatalTitle = _element('fatal-title');
   late final web.HTMLElement _fatalDetail = _element('fatal-detail');
   late final web.HTMLElement _freshness = _element('freshness');
+  late final web.HTMLElement _freshnessAnnouncement = _element(
+    'freshness-announcement',
+  );
   late final web.HTMLElement _liveBadge = _element('live-badge');
   late final web.HTMLElement _relays = _element('relays');
   late final web.HTMLElement _distanceElement = _element('distance');
+  late final web.HTMLElement _elapsedHours = _element('elapsed-hours');
+  late final web.HTMLElement _elapsedMinutes = _element('elapsed-minutes');
+  late final web.HTMLElement _elapsedSeconds = _element('elapsed-seconds');
   late final web.HTMLElement _durationElement = _element('duration');
   late final web.HTMLElement _paceElement = _element('pace');
+  late final web.HTMLElement _speedElement = _element('speed');
   late final web.HTMLElement _startedElement = _element('started');
-  late final web.HTMLElement _privacy = _element('privacy');
   late final web.HTMLElement _activityNote = _element('activity-note');
+  late final web.HTMLElement _mapUnavailable = _element('map-unavailable');
+  late final web.HTMLElement _mapActions = _element('map-actions');
+  late final web.HTMLElement _directions = _element('directions');
+  late final web.HTMLElement _shareEnded = _element('share-ended');
   late final web.HTMLButtonElement _mapButton = _button('map-toggle');
   late final web.HTMLButtonElement _followButton = _button('follow-toggle');
   late final web.HTMLFormElement _passwordPrompt =
@@ -115,22 +133,37 @@ class LiveViewer {
   late final web.HTMLInputElement _passwordInput =
       _element('share-password') as web.HTMLInputElement;
   late final web.HTMLElement _passwordError = _element('password-error');
+  late final _userAgent = web.window.navigator.userAgent;
+  late final _mobileViewer = isViewerMobileUserAgent(_userAgent);
 
   ShareLink? _link;
   ShareKeys? _keys;
   LeafletMap? _map;
   LeafletTileLayer? _tileLayer;
   LeafletMarker? _positionMarker;
+  web.ResizeObserver? _mapResizeObserver;
   Timer? _clock;
-  Timer? _tileFallback;
+  SharePointStatus? _latestStatus;
+  Duration _lastDisplayedElapsed = Duration.zero;
+  int _tileGeneration = 0;
   Completer<String>? _passwordCompleter;
   String? _subscriptionRequest;
+  Duration? _hiddenAt;
 
   bool _tiles = true;
   bool _following = true;
-  bool _tilesReady = false;
-  bool _trackVisible = false;
   bool _stopping = false;
+  bool get _reducedMotion =>
+      web.window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // Match the side-by-side shell in styles.css. With less map width, the
+  // latest position must stay centred to clear the controls on the right.
+  bool get _compactLandscape =>
+      _mobileViewer &&
+      web.window
+          .matchMedia(
+            '(orientation: landscape) and (max-height: 22rem) and (min-width: 35rem)',
+          )
+          .matches;
   List<SharePosition> get _track => _trackState.points;
 
   Future<void> start() async {
@@ -146,13 +179,11 @@ class LiveViewer {
   }
 
   Future<void> _start() async {
+    if (_mobileViewer) {
+      web.document.documentElement?.classList.add('mobile-viewer');
+    }
     _bindControls();
     _log('Dart viewer ready');
-    _clock = Timer.periodic(
-      const Duration(seconds: 10),
-      (_) => _renderStatus(),
-    );
-
     final href = web.window.location.href;
     final hashIndex = href.indexOf('#');
     final locationHash = web.window.location.hash;
@@ -177,14 +208,15 @@ class LiveViewer {
           ? error.message
           : error.runtimeType.toString();
       _log('Share link rejected: $detail ($shape)');
-      _showFatal('This link is not valid', detail: '$detail · $shape');
+      _showFatal('This link is not valid');
       return;
     }
     String? password;
     if (_link!.passwordProtected) {
       password = await _requestPassword();
+      _setFreshness('CONNECTING', 'Connecting');
       _loadingLabel.textContent = 'Deriving encryption keys';
-      _loading.classList.remove('hidden');
+      _loading.removeAttribute('hidden');
       await Future<void>.delayed(const Duration(milliseconds: 50));
     }
     try {
@@ -252,20 +284,57 @@ class LiveViewer {
       }).toJS,
     );
     web.window.addEventListener(
-      'beforeunload',
-      ((web.Event _) => _stop()).toJS,
+      'pagehide',
+      ((web.PageTransitionEvent event) {
+        // An external maps app can trigger beforeunload without leaving this
+        // page. A page kept in the back/forward cache still needs its session.
+        if (!event.persisted) _stop();
+      }).toJS,
     );
+    web.document.addEventListener(
+      'visibilitychange',
+      ((web.Event _) => _updateVisibility()).toJS,
+    );
+    _updateVisibility();
+  }
+
+  void _updateVisibility() {
+    if (web.document.hidden) {
+      _hiddenAt ??= _startup.elapsed;
+      return;
+    }
+    final hiddenAt = _hiddenAt;
+    _hiddenAt = null;
+    if (hiddenAt == null ||
+        _startup.elapsed - hiddenAt < _relayRefreshAfterHidden ||
+        _stopping ||
+        _trackState.finished) {
+      return;
+    }
+    // Some browsers resume the page while its WebSocket remains open but
+    // stops delivering frames. Replace the transport, not the unlocked share.
+    for (final url in _channels.keys.toList()) {
+      _reconnectBackoffs[url]!.connectionEnded(_startup.elapsed);
+      _closeRelay(url);
+      _setRelay(url, false);
+      _connectRelay(url);
+    }
   }
 
   Future<String> _requestPassword() {
-    _loading.classList.add('hidden');
+    _loading.setAttribute('hidden', '');
     _passwordPrompt.removeAttribute('hidden');
+    _renderStatus();
     _passwordInput.focus();
     return (_passwordCompleter = Completer<String>()).future;
   }
 
   void _connectRelay(String url) {
-    if (_stopping || _channels.containsKey(url)) return;
+    if (_stopping ||
+        _rejectedRelays.contains(url) ||
+        _channels.containsKey(url)) {
+      return;
+    }
     final request = _subscriptionRequest;
     if (request == null) return;
     try {
@@ -273,7 +342,7 @@ class LiveViewer {
       _channels[url] = channel;
       _subscriptions[url] = channel.stream.listen(
         (dynamic raw) {
-          _enqueueFrame(url, raw.toString());
+          _enqueueFrame(url, channel, raw.toString());
         },
         onError: (Object _) => _relayDisconnected(url, channel),
         onDone: () => _relayDisconnected(url, channel),
@@ -281,17 +350,18 @@ class LiveViewer {
       );
       channel.sink.add(request);
     } on Object {
-      _channels.remove(url);
-      _subscriptions.remove(url);
+      _closeRelay(url);
       _scheduleReconnect(url);
     }
   }
 
+  bool _isCurrentRelay(String url, WebSocketChannel channel) =>
+      !_stopping && identical(_channels[url], channel);
+
   void _relayDisconnected(String url, WebSocketChannel channel) {
-    if (!identical(_channels[url], channel)) return;
+    if (!_isCurrentRelay(url, channel)) return;
     _channels.remove(url);
     _subscriptions.remove(url);
-    _clearRelayIngress(url);
     _setRelay(url, false);
     _scheduleReconnect(url);
   }
@@ -313,7 +383,8 @@ class LiveViewer {
     if (_stopping) return;
     _stopping = true;
     _clock?.cancel();
-    _tileFallback?.cancel();
+    _mapResizeObserver?.disconnect();
+    _removeTiles();
     for (final timer in _reconnectTimers.values) {
       timer.cancel();
     }
@@ -326,19 +397,23 @@ class LiveViewer {
       unawaited(channel.sink.close());
     }
     _channels.clear();
-    _frameQueues.clear();
-    _frameLimiters.clear();
-    _drainingRelays.clear();
+    for (final ingress in _relayIngress.values) {
+      ingress.discard();
+    }
+    _relayIngress.clear();
   }
 
-  void _enqueueFrame(String url, String raw) {
-    if (_stopping || !_channels.containsKey(url)) return;
+  void _enqueueFrame(String url, WebSocketChannel channel, String raw) {
+    if (!_isCurrentRelay(url, channel)) return;
     if (raw.length > _maxRelayFrameCharacters) {
       _rejectRelay(url, 'blocked: relay frame exceeded 64 KiB');
       return;
     }
-    final limiter = _frameLimiters.putIfAbsent(url, RelayIngressLimiter.new);
-    final decision = limiter.admit(DateTime.now().toUtc());
+    final ingress = _relayIngress.putIfAbsent(
+      url,
+      RelayIngressQueue<_RelayFrame>.new,
+    );
+    final decision = ingress.admit((channel, raw), DateTime.now().toUtc());
     if (decision != RelayIngressDecision.accepted) {
       _rejectRelay(
         url,
@@ -348,58 +423,40 @@ class LiveViewer {
       );
       return;
     }
-    _frameQueues.putIfAbsent(url, ListQueue<String>.new).add(raw);
-    if (_drainingRelays.add(url)) unawaited(_drainRelay(url));
+    unawaited(
+      ingress.drain((frame) async {
+        try {
+          await _onFrame(url, ingress, frame);
+        } on Object catch (error) {
+          _log('Relay frame failed: ${error.runtimeType}');
+        }
+      }),
+    );
   }
 
-  Future<void> _drainRelay(String url) async {
-    try {
-      final queue = _frameQueues[url];
-      final limiter = _frameLimiters[url];
-      while (!_stopping &&
-          _channels.containsKey(url) &&
-          queue != null &&
-          queue.isNotEmpty) {
-        final raw = queue.removeFirst();
-        limiter?.didDequeue();
-        await _onFrame(url, raw);
-      }
-    } finally {
-      _drainingRelays.remove(url);
-      final queue = _frameQueues[url];
-      if (!_stopping &&
-          _channels.containsKey(url) &&
-          queue != null &&
-          queue.isNotEmpty &&
-          _drainingRelays.add(url)) {
-        unawaited(_drainRelay(url));
-      }
-    }
-  }
-
-  void _clearRelayIngress(String url) {
-    _frameQueues.remove(url);
-    _frameLimiters.remove(url);
-    _drainingRelays.remove(url);
+  void _closeRelay(String url) {
+    final channel = _channels.remove(url);
+    final subscription = _subscriptions.remove(url);
+    if (subscription != null) unawaited(subscription.cancel());
+    if (channel != null) unawaited(channel.sink.close());
   }
 
   void _rejectRelay(String url, String reason) {
     _relayMessages[url] = reason;
     _rejectedRelays.add(url);
-    _clearRelayIngress(url);
-    final subscription = _subscriptions.remove(url);
-    if (subscription != null) unawaited(subscription.cancel());
-    final channel = _channels.remove(url);
-    if (channel != null) unawaited(channel.sink.close());
+    _reconnectTimers.remove(url)?.cancel();
+    _relayIngress.remove(url)?.discard();
+    _closeRelay(url);
     _setRelay(url, false);
     _renderStatus();
   }
 
-  Future<void> _onFrame(String url, String raw) async {
-    if (raw.length > _maxRelayFrameCharacters) {
-      _log('Relay frame refused: too large');
-      return;
-    }
+  Future<void> _onFrame(
+    String url,
+    RelayIngressQueue<_RelayFrame> ingress,
+    _RelayFrame frame,
+  ) async {
+    final (channel, raw) = frame;
     final Message message;
     try {
       message = Message.deserialize(raw);
@@ -409,14 +466,16 @@ class LiveViewer {
 
     if (message.messageType == MessageType.closed) {
       final body = message.message as Map<String, dynamic>;
-      _handleRelayClosed(
-        url,
-        body['message']?.toString() ?? 'subscription closed',
-      );
+      final reason = body['message']?.toString() ?? 'subscription closed';
+      if (_isCurrentRelay(url, channel) || isPermanentRelayClosure(reason)) {
+        _handleRelayClosed(url, reason);
+      }
       return;
     }
-    if (message.messageType == MessageType.eose ||
-        message.messageType == MessageType.event) {
+    final current = _isCurrentRelay(url, channel);
+    if (current &&
+        (message.messageType == MessageType.eose ||
+            message.messageType == MessageType.event)) {
       _reconnectBackoffs[url]!.receivedFrame(_startup.elapsed);
       _setRelay(url, true);
     }
@@ -425,7 +484,7 @@ class LiveViewer {
       return;
     }
     if (message.messageType == MessageType.notice) {
-      _setRelay(url, true);
+      if (current) _setRelay(url, true);
       return;
     }
     if (message.messageType != MessageType.event) return;
@@ -439,12 +498,9 @@ class LiveViewer {
       orElse: () => const <String>[],
     );
     if (dTag.length < 2 || dTag[1] != _keys!.topic) return;
-    if (!_seenEventIds.add(event.id)) return;
-    if (_seenEventIds.length > _maxSeenEvents) {
-      _seenEventIds.remove(_seenEventIds.first);
-    }
+    if (_seenEventIds.contains(event.id)) return;
 
-    final List<ShareUpdate> updates;
+    List<ShareUpdate>? updates;
     try {
       if (event.kind == shareLastKnownKind) {
         updates = (await decryptShareSnapshot(
@@ -462,62 +518,91 @@ class LiveViewer {
         ];
       }
     } on Object {
-      return;
+      // Remember malformed events too, unless ingress was discarded.
     }
+    // A renewal must not lose an unrepeatable event already admitted. A stop
+    // or rejection, unlike a socket change, invalidates even in-flight work.
+    if (ingress.discarded || !_seenEventIds.add(event.id)) return;
+    if (_seenEventIds.length > _maxSeenEvents) {
+      _seenEventIds.remove(_seenEventIds.first);
+    }
+    if (updates == null) return;
 
     try {
-      final firstPosition = _track.isEmpty;
-      final wasFinished = _trackState.finished;
-      var accepted = false;
-      final now = DateTime.now().toUtc();
-      for (final update in updates) {
-        if (_trackState.add(update, now: now) == ViewerUpdateResult.accepted) {
-          accepted = true;
-        }
-      }
-      // The final update repeats the last position, so it is a duplicate and
-      // accepts nothing. Render the badge on the flag alone, or the observer
-      // waits for the next clock tick to learn the share ended.
-      if (_trackState.finished != wasFinished) _renderStatus();
-      if (!accepted) return;
-
-      if (firstPosition) {
-        _log('First position decrypted');
-        _ensureMap();
-      }
-      _renderTelemetry();
-      if (_trackVisible) _renderTrack();
-      final latest = _track.lastOrNull;
-      if (latest != null) _follow(latest);
+      _acceptUpdates(updates);
     } on Object catch (error) {
       _log('Viewer update failed: ${error.runtimeType}');
     }
   }
 
-  void _handleRelayClosed(String url, String reason) {
-    final permanent = isPermanentRelayClosure(reason);
-    _relayMessages[url] = reason.length > 160
-        ? reason.substring(0, 160)
-        : reason;
-    if (permanent) _rejectedRelays.add(url);
+  void _acceptUpdates(List<ShareUpdate> updates) {
+    final firstPosition = _track.isEmpty;
+    final wasFinished = _trackState.finished;
+    final now = DateTime.now().toUtc();
+    var accepted = false;
+    for (final update in updates) {
+      if (_trackState.add(update, now: now) == ViewerUpdateResult.accepted) {
+        accepted = true;
+      }
+    }
+    // An ended share can repeat its final position without adding a point.
+    if (!accepted) {
+      if (_trackState.finished != wasFinished) _renderTelemetry();
+      return;
+    }
+    if (firstPosition) _ensureMap();
+    final track = _track;
+    final latest = track.last;
+    _latestStatus = latest.status;
+    _renderTelemetry();
+    _renderTrack(track, latest);
+    _follow(latest);
+    if (firstPosition) {
+      _loading.setAttribute('hidden', '');
+      _followButton.disabled = false;
+      if (!_trackState.finished) {
+        _clock = Timer.periodic(const Duration(seconds: 1), (_) {
+          _renderClock();
+        });
+      }
+      _log('Track rendered');
+      // Leaflet already has the path and puck; basemap I/O is independent.
+      _installTiles();
+    }
+  }
 
-    final subscription = _subscriptions.remove(url);
-    if (subscription != null) unawaited(subscription.cancel());
-    final channel = _channels.remove(url);
-    if (channel != null) unawaited(channel.sink.close());
-    _clearRelayIngress(url);
+  void _handleRelayClosed(String url, String reason) {
+    final summary = reason.length > 160 ? reason.substring(0, 160) : reason;
+    if (isPermanentRelayClosure(reason)) {
+      _rejectRelay(url, summary);
+      return;
+    }
+
+    _relayMessages[url] = summary;
+    _closeRelay(url);
     _setRelay(url, false);
-    if (!permanent) _scheduleReconnect(url);
+    _scheduleReconnect(url);
   }
 
   void _ensureMap() {
     if (_map != null) return;
     final track = _track;
     final latest = track.last;
+    final animate = !_reducedMotion;
     final map = _map = _createMap(
       'map',
-      <String, Object>{'zoomControl': true, 'preferCanvas': true}.jsify()!,
+      <String, Object>{
+        'zoomControl': true,
+        'trackResize': !_mobileViewer,
+        'preferCanvas': true,
+        'maxZoom': 19,
+        'zoomAnimation': animate,
+        'fadeAnimation': animate,
+        'markerZoomAnimation': animate,
+        'inertia': animate,
+      }.jsify()!,
     ).setView(_latLng(latest), 16);
+    map.attributionControl.setPosition('bottomleft');
     map.on(
       'dragstart',
       ((JSAny? _) {
@@ -529,74 +614,102 @@ class LiveViewer {
     );
     _log('Leaflet map created');
 
-    if (track.length > 1) {
+    if (!_compactLandscape && track.length > 1) {
       map.fitBounds(
         <JSAny>[for (final point in track) _latLng(point)].toJS,
         <String, Object>{
           'padding': [48, 48],
           'maxZoom': 16,
+          if (!animate) 'animate': false,
         }.jsify()!,
       );
     }
-    if (_tiles) {
-      _installTiles();
-    } else {
-      _showTrack();
+    if (_mobileViewer) {
+      _observeMapSize(map);
+      map.on(
+        'zoomend',
+        ((JSAny? _) {
+          // A zoom in flight can restore its old center after a resize.
+          if (_track.lastOrNull case final latest?) {
+            _follow(latest, animate: false);
+          }
+        }).toJS,
+      );
     }
+  }
+
+  void _observeMapSize(LeafletMap map) {
+    final container = _element('map');
+    (int, int) size() => (container.clientWidth, container.clientHeight);
+    var previous = size();
+    _mapResizeObserver = web.ResizeObserver(
+      ((JSArray<web.ResizeObserverEntry> _, web.ResizeObserver _) {
+        final current = size();
+        if (current == previous) return;
+        previous = current;
+        final latest = _following && !_trackState.finished
+            ? _track.lastOrNull
+            : null;
+        // The map can change size independently of window resize as browser
+        // chrome moves; keep a manually panned view in place.
+        map.invalidateSize(
+          <String, Object>{
+            'pan': latest == null,
+            'debounceMoveend': true,
+          }.jsify()!,
+        );
+        if (latest != null) {
+          map.panTo(
+            _latLng(latest),
+            <String, Object>{'animate': false}.jsify()!,
+          );
+        }
+      }).toJS,
+    )..observe(container);
   }
 
   void _installTiles() {
     final map = _map;
     if (map == null || !_tiles || _tileLayer != null) return;
-    final tileLayer = _tileLayer = _createTileLayer(
-      _tileUrlTemplate,
-      <String, Object>{
-        'maxZoom': 19,
-        'keepBuffer': 1,
-        'updateWhenIdle': true,
-        'attribution': '© OpenStreetMap contributors',
-      }.jsify()!,
-    );
-    var firstTile = true;
-    tileLayer.on(
-      'tileload',
-      ((JSAny? _) {
-        if (!firstTile) return;
-        firstTile = false;
-        _loading.classList.add('hidden');
-        _log('First tile painted');
-      }).toJS,
-    );
-    tileLayer.on(
-      'load',
-      ((JSAny? _) {
-        if (!_tilesReady) {
-          _tilesReady = true;
-          _log('Visible tiles painted');
-          _showTrack();
-        }
-      }).toJS,
-    );
-    tileLayer.addTo(map);
-    _loadingLabel.textContent = 'Loading map';
-    _tileFallback?.cancel();
-    _tileFallback = Timer(const Duration(seconds: 4), _showTrack);
+    final generation = ++_tileGeneration;
+    void reportAvailability(bool unavailable) {
+      if (generation != _tileGeneration) return;
+      if (unavailable) {
+        _mapUnavailable.removeAttribute('hidden');
+      } else {
+        _mapUnavailable.setAttribute('hidden', '');
+      }
+    }
+
+    try {
+      _tileLayer = _createTileLayer(
+        map,
+        _tileUrlTemplate,
+        reportAvailability.toJS,
+      );
+      _tileLayer!.addTo(map);
+    } on Object {
+      // The route and controls must remain usable without the renderer.
+      _removeTiles();
+      _mapUnavailable.removeAttribute('hidden');
+      _log('Basemap initialization failed');
+      return;
+    }
     _log('Basemap requested');
   }
 
-  void _showTrack() {
-    if (_trackVisible) return;
-    _trackVisible = true;
-    _tileFallback?.cancel();
-    _loading.classList.add('hidden');
-    _renderTrack();
-    _log('Track rendered');
+  void _removeTiles() {
+    _tileGeneration++;
+    _mapUnavailable.setAttribute('hidden', '');
+    final layer = _tileLayer;
+    _tileLayer = null;
+    if (layer != null) _map?.removeLayer(layer);
   }
 
-  void _renderTrack() {
+  void _renderTrack(List<SharePosition> points, SharePosition latest) {
     final map = _map;
-    final track = reduceTrackForDisplay(_track);
-    if (map == null || track.isEmpty) return;
+    if (map == null) return;
+    final track = reduceTrackForDisplay(points);
     for (final layer in _lineLayers) {
       map.removeLayer(layer);
     }
@@ -609,25 +722,28 @@ class LiveViewer {
       final casing = _createPolyline(
         coordinates,
         <String, Object>{
-          'color': '#07100f',
-          'weight': segment.status == SharePointStatus.active ? 9 : 8,
-          'opacity': .72,
+          'color': '#183c35',
+          'weight': 6,
+          'opacity': .78,
           'lineCap': 'round',
           'lineJoin': 'round',
-          if (segment.status == SharePointStatus.signalLost) 'dashArray': '4 8',
+          if (segment.status == SharePointStatus.signalLost)
+            'dashArray': '8 12',
         }.jsify()!,
       ).addTo(map);
       final line = _createPolyline(
         coordinates,
         <String, Object>{
-          'color': segment.status == SharePointStatus.active
-              ? '#53e6cf'
-              : '#a7b0bc',
-          'weight': segment.status == SharePointStatus.active ? 5 : 4,
-          'opacity': segment.status == SharePointStatus.active ? 1 : .7,
+          'color': switch (segment.status) {
+            SharePointStatus.active => '#64FFDA',
+            SharePointStatus.paused => '#73BDAD',
+            SharePointStatus.signalLost => '#E1AB65',
+          },
+          'weight': 4,
           'lineCap': 'round',
           'lineJoin': 'round',
-          if (segment.status == SharePointStatus.signalLost) 'dashArray': '4 8',
+          if (segment.status == SharePointStatus.signalLost)
+            'dashArray': '8 12',
         }.jsify()!,
       ).addTo(map);
       _lineLayers
@@ -635,21 +751,33 @@ class LiveViewer {
         ..add(line);
     }
 
-    final latest = track.last;
     final marker = _positionMarker;
     if (marker == null) {
-      _positionMarker = _createCircleMarker(
+      final icon = _createDivIcon(
+        <String, Object>{
+          'className': 'location-puck',
+          'iconSize': [18, 18],
+          'iconAnchor': [9, 9],
+        }.jsify()!,
+      );
+      _positionMarker = _createMarker(
         _latLng(latest),
         <String, Object>{
-          'radius': 7,
-          'color': '#f4f7f8',
-          'weight': 2,
-          'fillColor': '#53e6cf',
-          'fillOpacity': 1,
+          'icon': icon,
+          'interactive': false,
+          'keyboard': false,
         }.jsify()!,
       ).addTo(map);
     } else {
       marker.setLatLng(_latLng(latest));
+    }
+    final destination = viewerDirectionsUri(_userAgent, latest);
+    if (destination != null) {
+      _directions.setAttribute('href', destination.toString());
+      if (destination.scheme == 'https') {
+        _directions.setAttribute('target', '_blank');
+      }
+      _directions.removeAttribute('hidden');
     }
   }
 
@@ -672,14 +800,23 @@ class LiveViewer {
     return segments;
   }
 
-  void _follow(SharePosition point, {bool force = false}) {
+  void _follow(SharePosition point, {bool force = false, bool animate = true}) {
     final map = _map;
-    if (map == null || !_following) return;
+    if (map == null || (!force && (!_following || _trackState.finished))) {
+      return;
+    }
     final coordinate = _latLng(point);
-    if (!force && map.getBounds().pad(-.22).contains(coordinate)) return;
+    if (!force &&
+        !_compactLandscape &&
+        map.getBounds().pad(-.22).contains(coordinate)) {
+      return;
+    }
     map.panTo(
       coordinate,
-      <String, Object>{'animate': true, 'duration': .35}.jsify()!,
+      <String, Object>{
+        'animate': animate && !_reducedMotion,
+        'duration': .35,
+      }.jsify()!,
     );
   }
 
@@ -688,21 +825,13 @@ class LiveViewer {
     if (_tiles) {
       _installTiles();
     } else {
-      _tileFallback?.cancel();
-      _tileFallback = null;
-      final map = _map;
-      final tileLayer = _tileLayer;
-      if (map != null) {
-        if (tileLayer != null) map.removeLayer(tileLayer);
-        if (_track.isNotEmpty) _showTrack();
-      }
-      _tileLayer = null;
+      _removeTiles();
     }
     _renderButtons();
   }
 
   void _resumeFollowing() {
-    _following = true;
+    if (!_trackState.finished) _following = true;
     _renderButtons();
     final latest = _track.lastOrNull;
     if (latest != null) _follow(latest, force: true);
@@ -716,53 +845,135 @@ class LiveViewer {
   }
 
   void _renderTelemetry() {
+    final hasPosition = _trackState.lastFixAt != null;
     final distance = _trackState.distanceMeters;
     final elapsed = _trackState.elapsed;
-    _distanceElement.textContent = distance < 1000
-        ? '${distance.round()} m'
-        : '${(distance / 1000).toStringAsFixed(2)} km';
-    _durationElement.textContent = formatViewerDuration(elapsed);
-    _paceElement.textContent = formatViewerPace(
-      distanceMeters: distance,
-      elapsed: elapsed,
-    );
-    final started = _trackState.startedAt?.toLocal();
+    final startedAt = _trackState.startedAt;
+    // Keep the placeholders until the first accepted position supplies totals.
+    if (hasPosition) {
+      _distanceElement.textContent = distance < 1000
+          ? '${distance.round()} m'
+          : '${(distance / 1000).toStringAsFixed(2)} km';
+      _durationElement.textContent = _formatActivityDuration(elapsed);
+    }
+    final pace = formatViewerPace(distanceMeters: distance, elapsed: elapsed);
+    _paceElement.textContent = pace == '--:--' ? '—' : pace;
+    if (pace != '--:--') _element('pace-unit').removeAttribute('hidden');
+    _speedElement.textContent = elapsed.inSeconds > 0
+        ? (distance / elapsed.inSeconds * 3.6).toStringAsFixed(2)
+        : '—';
+    if (elapsed.inSeconds > 0) _element('speed-unit').removeAttribute('hidden');
+    final started = startedAt?.toLocal();
     _startedElement.textContent = started == null
-        ? '--:--'
+        ? '—'
         : '${started.hour.toString().padLeft(2, '0')}:'
               '${started.minute.toString().padLeft(2, '0')}';
 
-    final latest = _track.lastOrNull;
-    _privacy.textContent = latest?.accuracy == null
-        ? 'End-to-end encrypted'
-        : 'Encrypted · ±${latest!.accuracy!.round()} m';
-    final note = switch (latest?.status) {
-      SharePointStatus.paused => 'Activity paused',
-      SharePointStatus.signalLost => 'GPS signal unavailable',
-      _ => null,
-    };
-    _activityNote.textContent = note ?? '';
+    final note =
+        !_trackState.finished && _latestStatus == SharePointStatus.signalLost
+        ? 'GPS signal unavailable'
+        : null;
+    _setText(_activityNote, note ?? '');
     if (note == null) {
       _activityNote.setAttribute('hidden', '');
     } else {
       _activityNote.removeAttribute('hidden');
     }
-    _renderStatus();
+    if (_trackState.finished) {
+      _clock?.cancel();
+      _clock = null;
+      // A late observer can receive the end flag without a usable position.
+      _loading.setAttribute('hidden', '');
+      if (hasPosition) {
+        _shareEnded.setAttribute('hidden', '');
+        _mapActions.removeAttribute('hidden');
+      } else {
+        _shareEnded.removeAttribute('hidden');
+        _mapActions.setAttribute('hidden', '');
+      }
+      _renderButtons();
+    }
+    _renderClock();
   }
 
-  void _renderStatus() {
-    final last = _trackState.lastFixAt;
+  void _renderClock() {
+    final now = DateTime.now().toUtc();
+    final elapsed = viewerDisplayedElapsed(
+      now: now,
+      startedAt: _trackState.startedAt,
+      lastFixAt: _trackState.lastFixAt,
+      status: _latestStatus,
+      finished: _trackState.finished,
+      previous: _lastDisplayedElapsed,
+    );
+    if (elapsed != null) {
+      _lastDisplayedElapsed = elapsed;
+      final (hours, minutes, seconds) = _activityDurationParts(elapsed);
+      _setText(_elapsedHours, hours);
+      _setText(_elapsedMinutes, minutes);
+      _setText(_elapsedSeconds, seconds);
+    }
+    _renderStatus(now);
+  }
+
+  String _formatActivityDuration(Duration duration) {
+    final (hours, minutes, seconds) = _activityDurationParts(duration);
+    return '$hours$minutes$seconds';
+  }
+
+  (String, String, String) _activityDurationParts(Duration duration) {
+    final safe = duration.isNegative ? Duration.zero : duration;
+    String two(int value) => value.toString().padLeft(2, '0');
+    return (
+      safe.inHours == 0 ? '' : '${two(safe.inHours)}h',
+      '${two(safe.inMinutes.remainder(60))}m',
+      '${two(safe.inSeconds.remainder(60))}s',
+    );
+  }
+
+  void _setText(web.HTMLElement element, String text) {
+    if (element.textContent != text) element.textContent = text;
+  }
+
+  void _setFreshness(String label, String announcement) {
+    _setText(_freshness, label);
+    _setText(_freshnessAnnouncement, announcement);
+  }
+
+  void _renderStatus([DateTime? now]) {
+    final age = viewerFixAge(
+      _trackState.lastFixAt,
+      now ?? DateTime.now().toUtc(),
+    );
     var label = 'WAITING';
+    var announcement = 'Waiting for position';
     var live = false;
-    if (_trackState.finished) {
+    var warning = false;
+    if (!_fatal.hasAttribute('hidden')) {
+      label = 'UNAVAILABLE';
+      announcement = 'Share unavailable';
+    } else if (!_passwordPrompt.hasAttribute('hidden')) {
+      label = 'LOCKED';
+      announcement = 'Share is password protected';
+    } else if (_trackState.finished) {
       // No age counter once it is over: it would only invite the observer to
       // wait for a position that is never coming.
       label = 'ENDED';
-    } else if (last != null) {
-      final measuredAge = DateTime.now().toUtc().difference(last);
-      final age = measuredAge.isNegative ? Duration.zero : measuredAge;
-      if (age.inSeconds < 20) {
+      announcement = 'Share ended';
+    } else if (_latestStatus == SharePointStatus.paused) {
+      label = 'PAUSED';
+      announcement = age != null && age >= viewerStaleAfter
+          ? 'Tracking paused; last position is stale'
+          : 'Tracking paused';
+      warning = true;
+    } else if (_latestStatus == SharePointStatus.signalLost) {
+      label = 'SIGNAL LOST';
+      announcement = 'GPS signal lost';
+      warning = true;
+    } else if (age != null) {
+      if (age < viewerStaleAfter) {
         label = 'LIVE';
+        announcement = 'Tracking live';
         live = true;
       } else if (age.inMinutes < 1) {
         label = '${age.inSeconds}S AGO';
@@ -771,15 +982,19 @@ class LiveViewer {
       } else {
         label = '${age.inHours} H AGO';
       }
+      if (!live) announcement = 'Last position is stale';
     }
-    _freshness.textContent = label;
+    _setFreshness(label, announcement);
     _liveBadge.classList.toggle('live', live);
-    _liveBadge.classList.toggle('waiting', !live);
+    _liveBadge.classList.toggle('warning', warning);
     final connected = _relayUp.values.where((value) => value).length;
     final rejected = _rejectedRelays.length;
-    _relays.textContent = rejected == 0
-        ? '$connected/${_relayUp.length} relays'
-        : '$connected/${_relayUp.length} relays · $rejected rejected';
+    _setText(
+      _relays,
+      rejected == 0
+          ? '$connected/${_relayUp.length} relays'
+          : '$connected/${_relayUp.length} relays · $rejected rejected',
+    );
     _relays.title = _relayMessages.entries
         .map((entry) => '${entry.key}: ${entry.value}')
         .join('\n');
@@ -792,10 +1007,16 @@ class LiveViewer {
     _mapButton.querySelector('.action-label')?.textContent = _tiles
         ? 'Map on'
         : 'Map off';
-    _followButton
-      ..classList.toggle('active', _following)
-      ..setAttribute('aria-pressed', '$_following');
-    _followButton.querySelector('.action-label')?.textContent = _following
+    final ended = _trackState.finished;
+    _followButton.classList.toggle('active', !ended && _following);
+    if (ended) {
+      _followButton.removeAttribute('aria-pressed');
+    } else {
+      _followButton.setAttribute('aria-pressed', '$_following');
+    }
+    _followButton.querySelector('.action-label')?.textContent = ended
+        ? 'Recenter'
+        : _following
         ? 'Following'
         : 'Follow';
   }
@@ -805,10 +1026,11 @@ class LiveViewer {
     String detail =
         'Open the complete share link, including everything after the #.',
   }) {
-    _loading.classList.add('hidden');
+    _loading.setAttribute('hidden', '');
     _fatalTitle.textContent = title;
     _fatalDetail.textContent = detail;
     _fatal.removeAttribute('hidden');
+    _renderStatus();
   }
 
   void _log(String message) {

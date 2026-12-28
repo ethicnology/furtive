@@ -12,6 +12,7 @@ on:
       - main
     paths:
       - .github/workflows/deploy-viewer.yml
+      - .fvmrc
       - packages/furtive_share/**
       - site/**
       # Both halves of the build: the packager, and the script that compiles
@@ -20,6 +21,8 @@ on:
       - tool/build_viewer.dart
       - tool/package_viewer.py
       - apps/viewer/**
+      - apps/app/assets/fonts/SpaceGrotesk-Variable.ttf
+      - apps/app/assets/fonts/SpaceGrotesk-OFL.txt
       # One workspace, one resolution: the viewer's dependencies are decided
       # here, so a change to either can change what is shipped.
       - pubspec.yaml
@@ -57,26 +60,11 @@ jobs:
           dart pub get --enforce-lockfile
           dart run melos bootstrap
 
-      # Pages is static and cannot proxy tiles, so this deployment cannot honour
-      # the same-origin basemap the self-hosted contract assumes. It loads the
-      # OpenStreetMap standard basemap instead, which means every visitor
-      # discloses the area they look at to the OSM Foundation. Stated plainly in
-      # docs/SHARE-TRACKING.md; the packager grants exactly this origin in the
-      # CSP and nothing wider.
-      #
-      # Keyless is the requirement, not a preference: a key in a public JS
-      # bundle is extracted in minutes, and when it lapses every link already
-      # handed out loses its map. CARTO was dropped for exactly that — its
-      # basemaps now require an API key, quota and all, however long the CDN
-      # keeps answering anonymous requests.
-      #
-      # The OSM tile policy requires a Referer from a website, and enforces it
-      # by serving an "access denied" PNG under HTTP 200. index.html therefore
-      # carries `referrer: strict-origin`, and tool/package_viewer.py fails the
-      # build if that pairing is ever broken.
+      # Pages cannot proxy tiles. The packager adds only the public vector tile
+      # origin to connect-src; see docs/SHARE-TRACKING.md for the disclosure.
       - name: Compile and package the viewer
         env:
-          VIEWER_TILE_URL: https://tile.openstreetmap.org/{z}/{x}/{y}.png
+          VIEWER_TILE_URL: https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt
         run: dart run tool/build_viewer.dart build/site/share
 
       # The viewer is published under /share/ so the domain root can carry the

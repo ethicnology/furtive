@@ -78,6 +78,8 @@ The viewer and threat model live in [`apps/viewer/`](apps/viewer/) and
 share because its ephemeral keys are deliberately never persisted; recording
 resume remains independent.
 
+On Android and iOS, the viewer can open the last known position in an external maps app.
+
 ## Development
 
 The repository is a Dart pub workspace: `apps/app` is the Flutter
@@ -85,6 +87,8 @@ application, `apps/viewer` the static web viewer, and `packages/furtive_share`
 the pure-Dart wire format and cryptography both of them share. One lockfile
 resolves all three, and each declares what it may depend on in its
 `module.yaml`.
+
+Install Python 3.11 or newer and Node.js 18.1 or newer for `verify`. The viewer packager and its tests use only the Python and Node.js standard libraries; no npm install is needed.
 
 Melos runs every task, defined in the `melos:` section of the root
 `pubspec.yaml`. The scripts call `flutter` and `dart` from the PATH, so they
@@ -98,10 +102,10 @@ fvm exec dart run melos bootstrap
 fvm exec dart run melos run verify
 ```
 
-`verify` is exactly what CI runs: generation, ARB key parity across every
+`verify` is the main CI check: generation, ARB key parity across every
 locale, module boundaries, the dependency graph, formatting, analysis with
 `--fatal-infos`, the share-layer boundary, every member's tests with
-coverage, the coverage floor, and both viewer packagings.
+coverage, the coverage floor, the viewer package and basemap regression tests, and both viewer packagings. The same CI job also uses the preinstalled Chrome to exercise the packaged viewer. After building with `viewer:build`, run it locally with `CHROME_BIN=/path/to/chrome node --test apps/viewer/test/viewer_browser_test.cjs` (using the pinned Dart SDK on `PATH`).
 `fvm exec dart run melos run --list` shows the individual scripts; the
 useful ones during development are `generate`, `analyze`, `test`,
 `architecture` and `app`.

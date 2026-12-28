@@ -99,3 +99,28 @@ RUN yes | sdkmanager --sdk_root=${ANDROID_HOME} --licenses \
 RUN fvm flutter precache --android \
  && fvm flutter config --no-analytics --android-sdk=${ANDROID_HOME} \
  && fvm dart --disable-analytics
+
+# Verification tooling is not an input to the Android build. Keep it after the
+# SDK layers so a verification tool update does not invalidate them.
+USER root
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+USER $USER
+
+ARG NODE_VERSION="22.24.0"
+ARG NODE_SHA256_ARM64="2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
+ARG NODE_SHA256_X64="d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+      arm64) node_arch=arm64; node_sum="${NODE_SHA256_ARM64}";; \
+      amd64) node_arch=x64;   node_sum="${NODE_SHA256_X64}";; \
+      *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1;; \
+    esac; \
+    node_dist="node-v${NODE_VERSION}-linux-${node_arch}"; \
+    curl -fsSL -o /tmp/node.tar.xz "https://nodejs.org/dist/v${NODE_VERSION}/${node_dist}.tar.xz"; \
+    printf '%s  %s\n' "${node_sum}" /tmp/node.tar.xz | sha256sum -c -; \
+    mkdir -p "$HOME/node"; \
+    tar -xJf /tmp/node.tar.xz --strip-components=1 -C "$HOME/node" "${node_dist}/bin/node" "${node_dist}/LICENSE"; \
+    rm /tmp/node.tar.xz
+ENV PATH="/home/$USER/node/bin:${PATH}"

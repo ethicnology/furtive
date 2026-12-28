@@ -429,79 +429,10 @@ Two defaults ship in the build configuration. Distributors can replace them with
 - **The share code holds no Flutter, drift or geolocator import.** It lives in
   `packages/furtive_share`, consumed by both the app and the Dart Web viewer; a
   CI check additionally enforces the sensor/storage denylist.
-- **The viewer enables tiles by default as an explicit product decision.** Tile
-  requests disclose the viewed area to whichever service terminates them. The
-  basemap is a compile-time setting (`TILE_URL`) defaulting to the same-origin
-  `/tiles/{z}/{x}/{y}.png`, so a self-hosted viewer contacts no third-party tile
-  host. Production must provide that first-party endpoint or state the
-  disclosure plainly. The observer can disable the basemap without affecting the
-  encrypted route.
-- **A third-party basemap must be keyless, and that is a constraint, not a
-  preference.** The viewer is a public JS bundle; a key compiled into it is
-  extracted with `strings` the same way a mobile API key is, except that a
-  viewer key also has a second failure mode the app does not: the viewer origin
-  is compiled into every APK and can never change, so a key that lapses or gets
-  revoked takes the basemap away from every link already handed out. The mobile
-  app's `PROTOMAPS_KEY` is a different situation and stays as it is — a keyed
-  app build is still reproducible by the key holder, and the FOSS path degrades
-  to a tile-less but functional map.
-
-  This is why CARTO was dropped. `carto.com/basemaps` now states that an API key
-  is required, free "up to a fair use limit of 5 million tile requests a month".
-  `basemaps.cartocdn.com/dark_all/…` still answers unauthenticated requests as
-  of 2026-09-17 — which is the trap, not the reassurance: it works until it does
-  not, and the day it stops, nothing in this repository can fix the links
-  already sent.
-- **The GitHub Pages deployment takes the second option, and this is the plain
-  statement.** A static host cannot proxy tiles, so that build loads the
-  OpenStreetMap standard basemap
-  (`https://tile.openstreetmap.org/{z}/{x}/{y}.png`): every visitor discloses
-  the area they are watching to the OSM Foundation, which the same-origin
-  default exists to avoid. The route itself stays end-to-end encrypted — OSM
-  sees tile coordinates, never a position. The packager grants exactly that one
-  origin in `img-src`, never a wildcard.
-- **OSM tiles cost the viewer its `no-referrer` policy, and the trade is worth
-  stating exactly.** The OSM tile usage policy requires that "for websites, [you]
-  ensure the `Referer` header is present and accurate", and it enforces that in
-  the worst possible way for a client: measured on 2026-09-17, a request with a
-  browser `User-Agent` but no `Referer` returns **HTTP 200** carrying a
-  6987-byte "access denied" PNG and an `x-blocked` header, where a real tile is
-  ~30 KB. Leaflet paints it, fires `tileload`, and the viewer hides its spinner
-  over a map of refusal tiles with nothing in the code able to tell.
-
-  `viewer/web/index.html` therefore carries `referrer: strict-origin` instead of
-  `no-referrer`. What that discloses is `https://furtive.ethicnology.com/` and
-  nothing else: no path, no query, no fragment. **The fragment is never placed
-  in a `Referer` under any policy** — that is a browser guarantee, and it is not
-  what the `no-referrer` meta was buying. The origin is already disclosed to the
-  tile host by the TLS handshake that fetches the tile, so the marginal
-  disclosure is zero; what is genuinely lost is a defence-in-depth margin
-  against a future bug that puts a secret in the path.
-
-  `tool/package_viewer.py` refuses to build a viewer that pairs an
-  OSM tile URL with a `no-referrer` index, so the pairing cannot be reintroduced
-  silently.
-
-  Verified in a real browser rather than reasoned about. The viewer was built
-  against the OSM tile URL, served over HTTP, and opened on a live share
-  publishing to `nos.lol` and `relay.primal.net`; every tile request was read off
-  the wire through the DevTools protocol. 28 tile requests, **28 carrying
-  `Referer: http://localhost:8000/`** — the origin with a trailing slash, no
-  path and no fragment — **0 without**, and 28 responses of status 200 with real
-  tiles. Both relays connected, the snapshot bootstrapped the track, and the
-  basemap painted.
-- **The basemaps that were rejected, and why.** All measured 2026-09-17 against
-  a real request. `tiles.openfreemap.org` and Versatiles serve vector tiles only,
-  which needs WebGL — rejected on the same measurements that rejected MapLibre
-  for this viewer. `maps.wikimedia.org` answers `403` off-wiki.
-  `a.tile.openstreetmap.fr` and the OpenTopoMap mirrors need an `{s}` subdomain
-  placeholder, which `tool/package_viewer.py` refuses because it would require a
-  CSP wildcard. `tile.openstreetmap.de` does serve keyless and without a
-  `Referer`, and would have let the viewer keep `no-referrer` — it is volunteer
-  FOSSGIS infrastructure carrying German-style cartography with no published
-  policy inviting third-party embedding, so pointing an international viewer at
-  it is borrowing capacity nobody offered. Stadia requires a key (`401`). Esri's
-  imagery is keyless but is neither open data nor a street map.
+- **The viewer enables tiles by default.** The self-hosted default is the same-origin `/tiles/{z}/{x}/{y}.mvt`; serve Protomaps-schema Mapbox Vector Tiles (MVT) at that XYZ endpoint. The observer can disable the basemap without affecting the encrypted route.
+- **Directions shares only the destination when tapped.** On Android and iOS, the external maps app receives the last known position, not the share link or a referrer; the viewer does not access the observer's location.
+- **Breaking change for self-hosters:** replace raster `.png` endpoints with real `.mvt` tiles and rebuild the viewer. Packaging refuses a `.png` tile URL; changing the filename alone does not convert the data. For a separate tile origin, set `VIEWER_TILE_URL` at build time, use HTTPS, and configure the tile server to send `Access-Control-Allow-Origin` for the viewer's origin (or `*` for public tiles). A third-party basemap must be keyless: anything compiled into a public JS bundle is visible to visitors.
+- **The GitHub Pages deployment uses `https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt`.** Pages cannot proxy tiles. The packager grants only `https://maps.bullbitcoin.com` in addition to the existing `connect-src` sources and does not widen `img-src`. The tile host sees the visitor's IP address, CORS `Origin` and the viewed area inferred from tile coordinates. It receives no `Referer`, link fragment or decrypted positions. No change to the share link or relay protocol is required.
 - **That deployment is for verification, not production, and the gap is wider
   than the CSP alone.** Measured on `https://furtive.ethicnology.com/share/`
   (2026-08-19), Pages returns `server`, `content-type`, `etag`, `cache-control`,
@@ -520,7 +451,7 @@ Two defaults ship in the build configuration. Distributors can replace them with
     the browser's own HTTPS-first behaviour, not on anything this deployment
     asserts.
 
-  The `meta` CSP still applies, so script, style, image and `wss:` origins stay
+  The `meta` CSP still applies, so script, style, image and connection sources stay
   constrained; it is the header-only directives that are missing. Moving to a
   host that sends headers closes both gaps, and the deployment lives on a
   dedicated domain precisely so it can move without breaking emitted links.

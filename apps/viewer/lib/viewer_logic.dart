@@ -1,8 +1,67 @@
+import 'dart:collection';
+
 import 'package:furtive_share/furtive_share.dart';
 
 const viewerMaximumUpdateAge = Duration(minutes: 15);
 const viewerMaximumFutureSkew = Duration(minutes: 2);
 const maxRawShareFragmentLength = ShareLink.maxFragmentLength * 3 + 16;
+const viewerStaleAfter = Duration(seconds: 20);
+
+final _androidUserAgent = RegExp(r'\bAndroid\b', caseSensitive: false);
+final _appleMobileUserAgent = RegExp(
+  r'\b(iPhone|iPad|iPod)\b',
+  caseSensitive: false,
+);
+
+bool isViewerMobileUserAgent(String userAgent) =>
+    _androidUserAgent.hasMatch(userAgent) ||
+    _appleMobileUserAgent.hasMatch(userAgent);
+
+/// A destination for the latest accepted position, if the platform is known.
+Uri? viewerDirectionsUri(String userAgent, SharePosition? position) {
+  if (position == null) return null;
+  final android = _androidUserAgent.hasMatch(userAgent);
+  if (!android && !_appleMobileUserAgent.hasMatch(userAgent)) return null;
+
+  String coordinate(double value) {
+    final fixed = value.toStringAsFixed(6);
+    return fixed == '-0.000000' ? '0.000000' : fixed;
+  }
+
+  final destination =
+      '${coordinate(position.latitude)},${coordinate(position.longitude)}';
+  return Uri.parse(
+    android
+        ? 'geo:$destination?q=$destination(Furtive)'
+        : 'https://maps.apple.com/?daddr=$destination',
+  );
+}
+
+Duration? viewerFixAge(DateTime? lastFixAt, DateTime now) {
+  if (lastFixAt == null) return null;
+  final age = now.difference(lastFixAt);
+  return age.isNegative ? Duration.zero : age;
+}
+
+Duration? viewerDisplayedElapsed({
+  required DateTime now,
+  required DateTime? startedAt,
+  required DateTime? lastFixAt,
+  required SharePointStatus? status,
+  required bool finished,
+  required Duration previous,
+}) {
+  if (startedAt == null || lastFixAt == null) return null;
+  final advancing =
+      !finished &&
+      status != SharePointStatus.signalLost &&
+      viewerFixAge(lastFixAt, now)! < viewerStaleAfter;
+  final end = advancing && now.isAfter(lastFixAt) ? now : lastFixAt;
+  final elapsed = end.difference(startedAt);
+  // Ignore clock corrections while advancing, but freeze at the last actual
+  // fix when continuity is lost, even if it is behind the estimate.
+  return advancing && elapsed < previous ? previous : elapsed;
+}
 
 enum ViewerUpdateResult { accepted, duplicate, tooOld, tooFarInFuture }
 
@@ -48,6 +107,43 @@ class RelayIngressLimiter {
   }
 }
 
+/// A bounded FIFO for one relay, independent of its current socket.
+class RelayIngressQueue<T> {
+  final _limiter = RelayIngressLimiter();
+  final _frames = ListQueue<T>();
+  bool _draining = false;
+  bool _discarded = false;
+
+  bool get discarded => _discarded;
+
+  RelayIngressDecision admit(T frame, DateTime now) {
+    if (_discarded) throw StateError('Cannot reuse discarded relay ingress');
+    final decision = _limiter.admit(now);
+    if (decision == RelayIngressDecision.accepted) _frames.add(frame);
+    return decision;
+  }
+
+  Future<void> drain(Future<void> Function(T) process) async {
+    if (_draining || _discarded) return;
+    _draining = true;
+    try {
+      while (_frames.isNotEmpty) {
+        final frame = _frames.removeFirst();
+        _limiter.didDequeue();
+        await process(frame);
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  /// Also invalidates a frame still being processed asynchronously.
+  void discard() {
+    _discarded = true;
+    _frames.clear();
+  }
+}
+
 /// Tracks retry delays for one relay using monotonic elapsed time.
 class RelayReconnectBackoff {
   static const _healthyConnectionDuration = Duration(seconds: 10);
@@ -59,14 +155,19 @@ class RelayReconnectBackoff {
     _firstFrameAt ??= now;
   }
 
-  /// Ends the current connection attempt and returns the next retry delay.
-  Duration nextDelay(Duration now) {
+  /// Ends an attempt without consuming a retry, e.g. on a socket renewal.
+  void connectionEnded(Duration now) {
     final firstFrameAt = _firstFrameAt;
     _firstFrameAt = null;
     if (firstFrameAt != null &&
         now - firstFrameAt >= _healthyConnectionDuration) {
       _attempts = 0;
     }
+  }
+
+  /// Ends the current connection attempt and returns the next retry delay.
+  Duration nextDelay(Duration now) {
+    connectionEnded(now);
     const delays = [1, 2, 4, 8, 16, 30];
     return Duration(seconds: delays[(_attempts++).clamp(0, delays.length - 1)]);
   }

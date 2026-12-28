@@ -215,12 +215,20 @@ melos:
       description: Compile and package the static web viewer.
       run: dart run tool/build_viewer.dart
 
+    viewer:test:
+      description: Test the static viewer packager and the Protomaps adapter.
+      run: >-
+        python3 -B -m unittest tool.test_package_viewer &&
+        node --test apps/viewer/test/basemap_test.cjs
+
     viewer:build:deployed:
       description: Package the viewer against the basemap the deployment ships.
       run: >-
-        VIEWER_TILE_URL='https://tile.openstreetmap.org/{z}/{x}/{y}.png'
+        VIEWER_TILE_URL='https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt'
         dart run tool/build_viewer.dart build/viewer-basemap &&
-        grep -q "img-src 'self' data: https://tile.openstreetmap.org"
+        grep -Fq "; connect-src 'self' wss: https://maps.bullbitcoin.com;"
+        build/viewer-basemap/index.html &&
+        grep -Fq "; img-src 'self' data:;"
         build/viewer-basemap/index.html
 
     app:
@@ -270,6 +278,7 @@ melos:
         - share:boundary
         - test
         - coverage
+        - viewer:test
         - viewer:build
         - viewer:build:deployed
 
