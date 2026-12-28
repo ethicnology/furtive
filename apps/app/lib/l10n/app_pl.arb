@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "Zatrzymaj nagrywanie przed usunięciem tej aktywności.",
   "importPickerFailed": "Nie udało się otworzyć okna wyboru pliku GPX. Spróbuj ponownie.",
   "mapRecordingProblem": "Coś poszło nie tak podczas nagrywania.",
   "mapRecordingStateActive": "Twoja aktywność nadal się nagrywa.",

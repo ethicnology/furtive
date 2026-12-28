@@ -578,8 +578,11 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
           );
       } catch (e) {
         if (!mounted) return;
+        final message = e is OngoingActivityDeleteError
+            ? AppLocalizations.of(context).activityDeleteWhileRecording
+            : e.toString();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: kDestructive),
+          SnackBar(content: Text(message), backgroundColor: kDestructive),
         );
       }
     }

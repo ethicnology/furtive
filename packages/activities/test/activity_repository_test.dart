@@ -117,9 +117,10 @@ void main() {
     expect(stored.startedAt.isAtSameMomentAs(started.startedAt), isTrue);
   });
 
-  test('deleting removes the activity', () async {
+  test('deleting removes the stopped activity', () async {
     final started = await subject.startNew();
     await subject.score(started.id, [fix(clock.nowUtc())]);
+    await subject.cease(started.id);
 
     await subject.delete(started.id);
 

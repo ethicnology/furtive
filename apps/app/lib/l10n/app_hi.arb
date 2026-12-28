@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "इस गतिविधि को हटाने से पहले रिकॉर्डिंग रोकें।",
   "importPickerFailed": "GPX फ़ाइल चयनकर्ता नहीं खुल सका। फिर से कोशिश करें।",
   "mapRecordingProblem": "रिकॉर्डिंग के दौरान कुछ गड़बड़ हो गई।",
   "mapRecordingStateActive": "आपकी गतिविधि अब भी रिकॉर्ड हो रही है।",

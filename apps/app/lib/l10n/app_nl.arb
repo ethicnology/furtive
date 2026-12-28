@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "Stop de opname voordat je deze activiteit verwijdert.",
   "importPickerFailed": "Kon de GPX-bestandskiezer niet openen. Probeer het opnieuw.",
   "mapRecordingProblem": "Er ging iets mis tijdens het opnemen.",
   "mapRecordingStateActive": "Je activiteit wordt nog opgenomen.",

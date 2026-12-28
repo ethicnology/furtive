@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "このアクティビティを削除する前に記録を終了してください。",
   "importPickerFailed": "GPX ファイルの選択画面を開けませんでした。もう一度お試しください。",
   "mapRecordingProblem": "記録中に問題が発生しました。",
   "mapRecordingStateActive": "アクティビティはまだ記録中です。",

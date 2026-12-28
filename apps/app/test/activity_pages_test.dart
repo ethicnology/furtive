@@ -371,6 +371,21 @@ void main() {
     expect(find.text('Activity deleted successfully'), findsOneWidget);
   });
 
+  testWidgets('deleting an ongoing activity tells the user to stop first', (
+    tester,
+  ) async {
+    bloc.mutationError = const OngoingActivityDeleteError();
+    await pump(tester, detail());
+    await menuAction(tester, 'Delete activity');
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ActivityDetailPage), findsOneWidget);
+    expect(
+      find.text('Stop the recording before deleting this activity.'),
+      findsOneWidget,
+    );
+  });
+
   testWidgets('deleting offers an undo that restores the current name', (
     tester,
   ) async {

@@ -6,6 +6,11 @@ import 'activity_entity.dart';
 import 'activity_summary.dart';
 import 'activity_model.dart';
 
+class OngoingActivityDeleteError extends AppError {
+  const OngoingActivityDeleteError()
+    : super('Cannot delete an ongoing activity');
+}
+
 class ActivityLocalDataSource {
   /// [db] and [clock] default to the app-wide singleton / real clock, so
   /// production call sites stay `ActivityLocalDataSource()`. Tests inject an
@@ -467,6 +472,7 @@ class ActivityLocalDataSource {
       )..where((t) => t.id.equals(activityId))).getSingleOrNull();
 
       if (activity == null) throw AppError('Activity not found');
+      if (activity.stoppedAt == null) throw const OngoingActivityDeleteError();
 
       await (db.delete(
         db.activityPoints,

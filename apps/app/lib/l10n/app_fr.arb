@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "Arrêtez l’enregistrement avant de supprimer cette activité.",
   "importPickerFailed": "Impossible d’ouvrir le sélecteur de fichier GPX. Réessaie.",
   "mapRecordingProblem": "Un problème est survenu pendant l’enregistrement.",
   "mapRecordingStateActive": "Ton activité continue de s’enregistrer.",

@@ -82,6 +82,50 @@ void main() {
   }
 
   group('start / stop', () {
+    test(
+      'a refused delete leaves the recording able to score and stop',
+      () async {
+        final repo = repository();
+        final session = RecordingSession(
+          activities: repo,
+          score: ScoreActivityUseCase(activities: repo, clock: clock),
+          ensureBackgroundTracking: EnsureBackgroundTrackingUseCase(
+            location: location,
+          ),
+          clock: clock,
+        );
+        addTearDown(session.close);
+        await session.start();
+        final id = session.state.activity!.id;
+        await session.score(fixAt(start));
+        expect((await repo.fetchSingle(id)).points, hasLength(1));
+
+        await expectLater(repo.delete(id), throwsException);
+        expect(session.state.isRecording, isTrue);
+        clock.advance(const Duration(seconds: 10));
+        await session.score(fixAt(clock.nowUtc()));
+        expect((await repo.fetchSingle(id)).points, hasLength(2));
+        await session.stop();
+        expect(session.state.isRecording, isFalse);
+        expect((await repo.fetchSingle(id)).stoppedAt!.toUtc(), clock.nowUtc());
+      },
+    );
+
+    test('reconciliation makes an unfinished orphan deletable', () async {
+      final repo = repository();
+      await seedOngoing(id: 'orphan', startedAt: start);
+      clock.advance(const Duration(minutes: 10));
+      await seedOngoing(id: 'resumable', startedAt: clock.nowUtc());
+
+      await expectLater(repo.delete('orphan'), throwsException);
+      expect((await repo.fetchOngoing())?.id, 'resumable');
+      expect((await repo.fetchSingle('orphan')).stoppedAt!.toUtc(), start);
+      await repo.delete('orphan');
+      expect((await repo.fetchSummaries()).map((activity) => activity.id), [
+        'resumable',
+      ]);
+    });
+
     blocTest<RecordingBloc, RecordingState>(
       'start persists an in-progress activity and begins ticking',
       build: buildBloc,

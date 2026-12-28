@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "Stoppa inspelningen innan du tar bort den här aktiviteten.",
   "importPickerFailed": "Kunde inte öppna GPX-filväljaren. Försök igen.",
   "mapRecordingProblem": "Något gick fel under inspelningen.",
   "mapRecordingStateActive": "Din aktivitet spelas fortfarande in.",

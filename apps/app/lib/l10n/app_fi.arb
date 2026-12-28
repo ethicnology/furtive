@@ -1,4 +1,5 @@
 {
+  "activityDeleteWhileRecording": "Lopeta tallennus ennen tämän aktiviteetin poistamista.",
   "importPickerFailed": "GPX-tiedostonvalitsinta ei voitu avata. Yritä uudelleen.",
   "mapRecordingProblem": "Tallennuksen aikana meni jotain pieleen.",
   "mapRecordingStateActive": "Aktiviteettiasi tallennetaan yhä.",
