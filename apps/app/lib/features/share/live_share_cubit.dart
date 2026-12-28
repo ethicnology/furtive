@@ -123,6 +123,12 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     List<String>? relayUrls,
   }) : _recording = recording,
        _connectRelay = relayConnector ?? WebSocketLiveShareRelay.connect,
+       _connectRelayOnStop =
+           relayConnector ??
+           ((url) => WebSocketLiveShareRelay.connect(
+             url,
+             connectTimeout: publishFlushTimeout,
+           )),
        _clock = clock ?? const SystemClock(),
        _random = random ?? Random.secure(),
        _publishFlushTimeout = publishFlushTimeout,
@@ -151,6 +157,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
 
   final RecordingSession _recording;
   final LiveShareRelayConnector _connectRelay;
+  final LiveShareRelayConnector _connectRelayOnStop;
   final Clock _clock;
   final Random _random;
   final Duration _publishFlushTimeout;
@@ -304,7 +311,16 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   /// come.
   Future<void> _notifyEnd(_LiveShareSession session) async {
     session.finishing = true;
-    if (session.history.isEmpty) return;
+    if (session.history.isEmpty || _expireIfNeeded(session, _clock.nowUtc())) {
+      return;
+    }
+    final disconnected = relayUrls
+        .where(
+          (url) => !_relays.containsKey(url) && !_rejectedRelays.contains(url),
+        )
+        .toList();
+    final terminalFrames = <String>[];
+    if (disconnected.isNotEmpty) session.terminalFrames = terminalFrames;
     final last = session.history.last;
     _queueUpdate(
       session,
@@ -315,12 +331,59 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         elapsed: last.elapsed,
         finished: true,
       ),
-      forceSnapshot: true,
     );
+    final ready = Completer<void>();
+    var accepting = true;
+    Future<void> reconnect(String url) async {
+      LiveShareRelay? relay;
+      try {
+        relay = await _connectRelayOnStop(url);
+        await ready.future;
+        if (!accepting || terminalFrames.length != 2) return;
+        // Keep these sockets out of _relays: only the terminal frames, never
+        // an older queued update or a catch-up snapshot, can reach them.
+        for (final frame in terminalFrames) {
+          if (_session != session ||
+              _expireIfNeeded(session, _clock.nowUtc())) {
+            return;
+          }
+          relay.send(frame);
+        }
+      } on Object catch (error, trace) {
+        if (accepting && _session == session) {
+          logs.warning(
+            'Live share terminal reconnect failed: $url',
+            error: error,
+            trace: trace,
+          );
+        }
+      } finally {
+        if (relay != null) {
+          await _cleanupRelay(relay.close, 'close terminal relay');
+        }
+      }
+    }
+
     try {
-      await _publishQueue.timeout(_publishFlushTimeout);
-    } on TimeoutException {
-      logs.warning('Timed out flushing the final live share update');
+      final flush = disconnected.isEmpty
+          ? _publishQueue
+          : Future.wait([
+              _publishQueue.whenComplete(() {
+                if (!ready.isCompleted) ready.complete();
+              }),
+              for (final url in disconnected) reconnect(url),
+            ], eagerError: true).then<void>((_) {});
+      await flush.timeout(
+        _publishFlushTimeout,
+        onTimeout: () {
+          accepting = false;
+          logs.warning('Timed out flushing the final live share update');
+        },
+      );
+    } finally {
+      accepting = false;
+      session.terminalFrames = null;
+      if (!ready.isCompleted) ready.complete();
     }
   }
 
@@ -632,11 +695,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     );
   }
 
-  void _queueUpdate(
-    _LiveShareSession session,
-    ShareUpdate update, {
-    bool forceSnapshot = false,
-  }) {
+  void _queueUpdate(_LiveShareSession session, ShareUpdate update) {
     session
       ..lastLiveAt = update.position.time
       ..lastPublishedStatus = update.position.status
@@ -648,16 +707,13 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         .catchError((Object error, StackTrace trace) {
           logs.warning('Live share publish', error: error, trace: trace);
         })
-        .then(
-          (_) => _publishUpdate(session, update, forceSnapshot: forceSnapshot),
-        );
+        .then((_) => _publishUpdate(session, update));
   }
 
   Future<void> _publishUpdate(
     _LiveShareSession session,
-    ShareUpdate update, {
-    bool forceSnapshot = false,
-  }) async {
+    ShareUpdate update,
+  ) async {
     if (_session != session || _expireIfNeeded(session, _clock.nowUtc())) {
       return;
     }
@@ -666,12 +722,17 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       publisherSecretKey: session.publisher.secret,
       recipientPublicKey: session.recipientPublicKey,
     );
-    _sendEvent(session, kind: shareLiveKind, content: content);
+    _sendEvent(
+      session,
+      kind: shareLiveKind,
+      content: content,
+      terminal: update.finished,
+    );
 
     final sinceSnapshot = session.lastSnapshotAt == null
         ? null
         : update.position.time.difference(session.lastSnapshotAt!);
-    if (forceSnapshot ||
+    if (update.finished ||
         sinceSnapshot == null ||
         sinceSnapshot >= snapshotCadence) {
       session.lastSnapshotAt = update.position.time;
@@ -702,7 +763,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       kind: shareLastKnownKind,
       content: content,
       onlyRelay: onlyRelay,
-      terminalSnapshot: terminal,
+      terminal: terminal,
     );
   }
 
@@ -711,7 +772,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     required int kind,
     required String content,
     LiveShareRelay? onlyRelay,
-    bool terminalSnapshot = false,
+    bool terminal = false,
   }) {
     if (_session != session) return;
     final now = _clock.nowUtc();
@@ -722,7 +783,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       final previous = session.latestSnapshotSecond;
       // NIP-01 keeps the lowest ID on a same-second tie. The terminal
       // snapshot must replace any earlier snapshot, including relay catch-up.
-      createdAt = terminalSnapshot && previous != null
+      createdAt = terminal && previous != null
           ? max(second, previous + 1)
           : second;
       session.latestSnapshotSecond = max(createdAt, previous ?? createdAt);
@@ -739,6 +800,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       ),
     );
     final message = event.serialize();
+    if (terminal) session.terminalFrames?.add(message);
     final targets = onlyRelay == null
         ? _relays.entries.toList(growable: false)
         : _relays.entries
@@ -825,5 +887,8 @@ class _LiveShareSession {
   /// Guards against a second final update: the recording stream keeps
   /// delivering while the last publication is still in flight.
   bool finishing = false;
+
+  /// The same signed final frames, shared with any terminal-only sockets.
+  List<String>? terminalFrames;
   Future<void>? stopping;
 }

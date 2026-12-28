@@ -396,6 +396,162 @@ void main() {
     expect(relay.sent, isEmpty);
   });
 
+  group('terminal relay reconnect', () {
+    const connectedUrl = 'wss://connected.example';
+    const disconnectedUrl = 'wss://disconnected.example';
+
+    for (final scenario in [
+      'reachable',
+      'mixed',
+      'unreachable',
+      'late',
+      'expired',
+      'rejected',
+    ]) {
+      test(scenario, () async {
+        final firstSnapshot = Completer<void>();
+        final connectedEnd = Completer<void>();
+        final lateClose = Completer<void>();
+        final replacement = _FakeRelay(
+          onClose: () async {
+            lateClose.complete();
+          },
+        );
+        final pending = Completer<LiveShareRelay>();
+        final missing = _FakeRelay(
+          onSend: (_) {
+            if (scenario != 'mixed' && !firstSnapshot.isCompleted) {
+              firstSnapshot.complete();
+            }
+          },
+        );
+        final healthy = _FakeRelay(
+          onSend: (message) {
+            if (Event.deserialize(message).kind != shareLastKnownKind) return;
+            if (!firstSnapshot.isCompleted) {
+              firstSnapshot.complete();
+            } else {
+              connectedEnd.complete();
+            }
+          },
+        );
+        final nextRelay = _FakeRelay();
+        var attempts = 0;
+        final mix = scenario == 'mixed';
+        final cubit = buildCubit(
+          relayUrls: [disconnectedUrl, if (mix) connectedUrl],
+          publishFlushTimeout: const Duration(milliseconds: 250),
+          relayConnector: (url) async {
+            if (url == connectedUrl) return healthy;
+            attempts++;
+            if (attempts == 1) return missing;
+            if (attempts > 2) return nextRelay;
+            if (scenario == 'unreachable' ||
+                scenario == 'late' ||
+                scenario == 'expired' ||
+                mix) {
+              return pending.future;
+            }
+            return replacement;
+          },
+        );
+        addTearDown(cubit.close);
+        await startRecording();
+        final ready = cubit.stream.firstWhere(
+          (state) => state.connectedRelays == (mix ? 2 : 1),
+        );
+        final link = ShareLink.parse((await cubit.start())!);
+        await ready;
+        await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+        await firstSnapshot.future.timeout(const Duration(seconds: 1));
+        final disconnected = cubit.stream.firstWhere(
+          (state) => state.connectedRelays == (mix ? 1 : 0),
+        );
+        if (scenario == 'rejected') {
+          missing.addIncoming(jsonEncode(['AUTH', 'challenge']));
+        } else {
+          await missing.close();
+        }
+        await disconnected;
+
+        final stopped = cubit.stop();
+        if (scenario == 'late') {
+          expect(await cubit.start(), isNull);
+          expect(identical(cubit.stop(), stopped), isTrue);
+        }
+        if (scenario == 'expired') {
+          clock.advance(LiveShareCubit.shareLifetime);
+          pending.complete(replacement);
+        }
+        if (mix) {
+          await connectedEnd.future.timeout(const Duration(milliseconds: 200));
+          expect(replacement.sent, isEmpty);
+          pending.complete(replacement);
+        }
+        await stopped.timeout(const Duration(seconds: 1));
+        expect(cubit.state.status, LiveShareStatus.idle);
+        expect(
+          attempts,
+          scenario == 'rejected' ? 1 : 2,
+          reason: 'one attempt between disconnect and idle unless rejected',
+        );
+
+        if (scenario == 'unreachable' ||
+            scenario == 'expired' ||
+            scenario == 'rejected') {
+          expect(replacement.sent, isEmpty);
+          if (scenario == 'expired') expect(replacement.closed, isTrue);
+          return;
+        }
+        if (scenario == 'late') {
+          final nextReady = cubit.stream.firstWhere(
+            (state) => state.connectedRelays == 1,
+          );
+          final next = ShareLink.parse((await cubit.start())!);
+          await nextReady;
+          expect(next.publisherPublicKey, isNot(link.publisherPublicKey));
+          pending.complete(replacement);
+          await lateClose.future.timeout(const Duration(seconds: 1));
+          expect(replacement.sent, isEmpty);
+          expect(nextRelay.closed, isFalse);
+          expect(cubit.state.status, LiveShareStatus.active);
+          expect(attempts, 3);
+          return;
+        }
+
+        final events = replacement.sent.map(Event.deserialize).toList();
+        expect(events.map((event) => event.kind), [
+          shareLiveKind,
+          shareLastKnownKind,
+        ]);
+        final keys = deriveShareKeys(shareSecret: link.shareSecret);
+        final finalUpdate = await decryptShareUpdate(
+          payload: events.first.content,
+          recipientSecretKey: keys.recipientSecretKey,
+          publisherPublicKey: link.publisherPublicKey,
+        );
+        final finalSnapshot = await decryptShareSnapshot(
+          payload: events.last.content,
+          recipientSecretKey: keys.recipientSecretKey,
+          publisherPublicKey: link.publisherPublicKey,
+        );
+        expect(finalUpdate.finished, isTrue);
+        expect(finalSnapshot.updates.last.finished, isTrue);
+        expect(
+          finalSnapshot.updates.last.position.time,
+          finalUpdate.position.time,
+        );
+        expect(replacement.closed, isTrue);
+        if (mix) {
+          expect(
+            replacement.sent,
+            healthy.sent.sublist(healthy.sent.length - 2),
+          );
+        }
+      });
+    }
+  });
+
   test(
     'stop reaches idle and closes other relays despite a stalled close',
     () async {
