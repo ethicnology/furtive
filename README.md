@@ -39,8 +39,8 @@ The Obtainium button opens on a device with [Obtainium](https://github.com/Imran
 
 - `PROTOMAPS_URL` — optional Protomaps-compatible style base; defaults to the keyless `https://maps.bullbitcoin.com/styles`. Use `PROTOMAPS_URL=none` for a tileless build.
 - `PROTOMAPS_KEY` — optional key for a custom `PROTOMAPS_URL`; not sent to the default style base. A key compiled into a mobile app can be extracted from the published APK.
-- `SHARE_VIEWER_URL` — canonical HTTPS origin of the deployed live viewer. Live
-  sharing stays hidden when this is absent, rather than minting unusable links.
+- `SHARE_VIEWER_URL` — canonical HTTPS base URL of the deployed live viewer.
+  Defaults to `https://furtive.ethicnology.com/share/`.
 - `SHARE_RELAYS` — optional comma-separated `wss://` relay list. Defaults to
   `nos.lol` and `relay.primal.net`.
 
@@ -67,16 +67,17 @@ option.
 
 ## Live tracking
 
-Builds configured with `SHARE_VIEWER_URL` expose a live-share control while an
-activity is recording. It creates an end-to-end encrypted browser link and
+The live-share control creates an end-to-end encrypted browser link and
 publishes sampled, already-accepted recording points to the configured Nostr
-relays. No account or long-term Nostr key is created. An optional password is
-derived with Argon2id and must be sent separately from the link.
+relays. No account or long-term Nostr key is created, but relays see IP addresses
+and timing. An optional password is derived with Argon2id and must be sent
+separately from the link.
 
 The viewer and threat model live in [`apps/viewer/`](apps/viewer/) and
-[`docs/SHARE-TRACKING.md`](docs/SHARE-TRACKING.md). A full process kill ends a
-share because its ephemeral keys are deliberately never persisted; recording
-resume remains independent.
+[`docs/SHARE-TRACKING.md`](docs/SHARE-TRACKING.md). On stop, the phone sends an
+end update if online; without it, the viewer shows the last position aging.
+A full process kill ends publication because the keys are never persisted;
+recording resume remains independent.
 
 On Android and iOS, the viewer can open the last known position in an external maps app.
 

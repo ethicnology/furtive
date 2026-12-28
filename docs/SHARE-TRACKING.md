@@ -43,9 +43,9 @@ right and the code is a bug.
   a security control.
 - **Revocation is: stop sharing, then issue a new link.** There is no way to
   claw back a key that has been handed out.
-- **The relay learns metadata and may correlate shares.** It sees the publishing
-  device's IP, connection timing, cadence, relay selection, and the fact that
-  *someone* is sharing a live track right now. Reusing the same network session
+- **The relay learns metadata and may correlate shares.** It sees IP addresses,
+  connection timing, publication cadence and the fact that *someone* is
+  sharing a live track right now. Reusing the same network session
   or address can let a relay associate otherwise independent ephemeral keys.
   Only the content is hidden — and, since every update is padded to a constant
   length, the *size* carries nothing either (see below).
@@ -419,13 +419,13 @@ Two defaults ship in the build configuration. Distributors can replace them with
   only moves earlier, so a second recording would leave the observer looking at
   the first one's figures forever. Following several recordings would require an
   activity identifier on the wire and a reset path in the viewer.
-- **One share follows exactly one recording, and says when it ends.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. A relay's catch-up cannot overwrite that final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
+- **One share follows exactly one recording.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. If the phone is offline or the update does not arrive, the viewer shows the last position aging instead. A relay's catch-up cannot overwrite the final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
 
   If a recording ends during password derivation, the share is cancelled without creating a link or contacting relays. This also applies if the recording started during derivation. A share only stays armed for a future recording if no recording began or was already running during derivation.
 - **An armed, active, or paused share expires after 12 hours.** The publisher does not wait for a GPS fix to stop, and checks the deadline before reconnecting in case the device slept through it. It does not attempt a final update after expiry.
-- **A production build must set `SHARE_VIEWER_URL`.** Without a canonical HTTPS
-  viewer origin the live-share control is hidden rather than generating a broken
-  or insecure link. HTTP is accepted only for loopback development URLs.
+- **`SHARE_VIEWER_URL` defaults to `https://furtive.ethicnology.com/share/`.**
+  Distributors can override it with the canonical HTTPS base URL of their viewer.
+  HTTP is accepted only for loopback development URLs.
 - **The share code holds no Flutter, drift or geolocator import.** It lives in
   `packages/furtive_share`, consumed by both the app and the Dart Web viewer; a
   CI check additionally enforces the sensor/storage denylist.

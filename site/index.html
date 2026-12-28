@@ -97,14 +97,14 @@
         which browsers never send to a server — not to this one either.
       </li>
       <li>
-        <strong>Anonymous by construction.</strong> Each share uses a throwaway
-        identity on public Nostr relays. No account, no phone number, nothing to
-        link one share to another.
+        <strong>No account required.</strong> Each share uses a throwaway
+        identity. Public Nostr relays still see IP addresses and timing and can
+        use them to link shares.
       </li>
       <li>
-        <strong>It ends when the activity ends.</strong> Stopping the recording
-        stops publication and tells the viewer explicitly, so a watcher is never
-        left guessing whether the phone simply lost signal.
+        <strong>It ends when the activity ends.</strong> When the phone is
+        online, it sends the viewer an end update. Otherwise the viewer shows
+        the last position getting older.
       </li>
       <li>
         <strong>Optionally password-protected.</strong> The password is sent
