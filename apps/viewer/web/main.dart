@@ -268,8 +268,12 @@ class LiveViewer {
       }).toJS,
     );
     web.window.addEventListener(
-      'beforeunload',
-      ((web.Event _) => _stop()).toJS,
+      'pagehide',
+      ((web.PageTransitionEvent event) {
+        // An external maps app can trigger beforeunload without leaving this
+        // page. A page kept in the back/forward cache still needs its session.
+        if (!event.persisted) _stop();
+      }).toJS,
     );
   }
 
