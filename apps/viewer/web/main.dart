@@ -602,7 +602,18 @@ class LiveViewer {
         }.jsify()!,
       );
     }
-    if (_mobileViewer) _observeMapSize(map);
+    if (_mobileViewer) {
+      _observeMapSize(map);
+      map.on(
+        'zoomend',
+        ((JSAny? _) {
+          // A zoom in flight can restore its old center after a resize.
+          if (_track.lastOrNull case final latest?) {
+            _follow(latest, animate: false);
+          }
+        }).toJS,
+      );
+    }
   }
 
   void _observeMapSize(LeafletMap map) {
@@ -767,7 +778,7 @@ class LiveViewer {
     return segments;
   }
 
-  void _follow(SharePosition point, {bool force = false}) {
+  void _follow(SharePosition point, {bool force = false, bool animate = true}) {
     final map = _map;
     if (map == null || (!force && (!_following || _trackState.finished))) {
       return;
@@ -780,7 +791,10 @@ class LiveViewer {
     }
     map.panTo(
       coordinate,
-      <String, Object>{'animate': !_reducedMotion, 'duration': .35}.jsify()!,
+      <String, Object>{
+        'animate': animate && !_reducedMotion,
+        'duration': .35,
+      }.jsify()!,
     );
   }
 
