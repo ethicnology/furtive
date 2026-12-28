@@ -56,30 +56,34 @@ class _BottomNavigationWidgetState extends State<BottomNavigationWidget> {
       if (mounted) _reportMap();
     });
     _pages = [
-      MapPage(
-        mapView: widget.mapView,
-        selectedTab: _selectedTab,
-        // The map has room for the control; the share journey owns it.
-        runOutsideMap: _leaveMap,
-        shareControlBuilder: (context) =>
-            LiveShareControl.maybe(context, runOutsideMap: _leaveMap),
-        // Orchestration across journeys, which is what a shell is for: the
-        // activity list refreshes because a recording landed in it, and the
-        // finished recording opens if the user was watching it happen.
-        onRecordingCeased: (ceased, {required mapWasVisible}) {
-          if (!mounted) return;
-          context.read<ActivitiesBloc>().add(const FetchActivities());
-          if (!mapWasVisible) return;
-          unawaited(
-            _leaveMap(() {
-              Navigator.of(context).push(
-                MaterialPageRoute(
-                  builder: (_) => ActivityDetailPage(activity: ceased),
-                ),
-              );
-            }, prompt: false),
-          );
-        },
+      // Keep live-map messages separate from the root messenger that the
+      // lock-screen guard clears (e.g. activity history errors and Undo).
+      ScaffoldMessenger(
+        child: MapPage(
+          mapView: widget.mapView,
+          selectedTab: _selectedTab,
+          // The map has room for the control; the share journey owns it.
+          runOutsideMap: _leaveMap,
+          shareControlBuilder: (context) =>
+              LiveShareControl.maybe(context, runOutsideMap: _leaveMap),
+          // Orchestration across journeys, which is what a shell is for: the
+          // activity list refreshes because a recording landed in it, and the
+          // finished recording opens if the user was watching it happen.
+          onRecordingCeased: (ceased, {required mapWasVisible}) {
+            if (!mounted) return;
+            context.read<ActivitiesBloc>().add(const FetchActivities());
+            if (!mapWasVisible) return;
+            unawaited(
+              _leaveMap(() {
+                Navigator.of(context).push(
+                  MaterialPageRoute(
+                    builder: (_) => ActivityDetailPage(activity: ceased),
+                  ),
+                );
+              }, prompt: false),
+            );
+          },
+        ),
       ),
       ActivitiesListPage(
         isVisible: () =>

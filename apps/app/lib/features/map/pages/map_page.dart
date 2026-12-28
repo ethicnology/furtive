@@ -304,22 +304,24 @@ class _MapPageState extends State<MapPage> with AutomaticKeepAliveClientMixin {
           // neutral world view instead of an endless spinner, then centre on the
           // first valid fix when it arrives.
           if (!shouldRenderMap(state)) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const CircularProgressIndicator(),
-                  if (state.loadingStatus != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      _loadingMessage(
-                        AppLocalizations.of(context),
-                        state.loadingStatus!,
+            return Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const CircularProgressIndicator(),
+                    if (state.loadingStatus != null) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        _loadingMessage(
+                          AppLocalizations.of(context),
+                          state.loadingStatus!,
+                        ),
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             );
           }

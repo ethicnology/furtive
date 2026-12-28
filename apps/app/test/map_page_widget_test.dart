@@ -551,7 +551,16 @@ void main() {
     expect(find.byType(SnackBar), findsNothing);
   });
 
-  testWidgets('tap from the map waits for the unlock result', (tester) async {
+  Future<
+    ({
+      LockScreenNavigation guard,
+      GlobalKey<NavigatorState> navigator,
+      List<bool> flags,
+      List<bool> prompts,
+      List<Completer<bool>> replies,
+    })
+  >
+  mountGuardedShell(WidgetTester tester) async {
     Global.app = PackageInfo(
       appName: 'Furtive',
       packageName: 'com.ethicnology.furtive',
@@ -610,6 +619,49 @@ void main() {
       ),
     );
     await tester.pump();
+    return (
+      guard: guard,
+      navigator: navigator,
+      flags: flags,
+      prompts: prompts,
+      replies: replies,
+    );
+  }
+
+  testWidgets('guarded live share keeps its snackbar and Stop action', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    sheet.status = ShareResultStatus.dismissed;
+    sharing.update(
+      const LiveShareState(
+        status: LiveShareStatus.active,
+        link: 'https://viewer.example/share/#v1.test',
+        connectedRelays: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Live connected'));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    shell.guard.messengerKey.currentState!.showSnackBar(
+      const SnackBar(content: Text('Activity history error')),
+    );
+    await tester.tap(find.text('Share activity'));
+    await tester.pumpAndSettle();
+
+    expect(sheet.calls, 1);
+    expect(shell.flags.last, isTrue);
+    expect(find.text('Activity history error'), findsNothing);
+    expect(find.text('Live sharing is still active.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 9));
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Stop'));
+    expect(sharing.stopped, 1);
+  });
+
+  testWidgets('tap from the map waits for the unlock result', (tester) async {
+    final (:guard, :navigator, :flags, :prompts, :replies) =
+        await mountGuardedShell(tester);
     expect(flags, [false, true]);
     await tester.tap(find.text('Activities'));
     await tester.pump();
