@@ -1,17 +1,26 @@
+import 'dart:async';
+
 import 'package:activity_profile/activity_profile.dart';
 import 'package:diagnostics/diagnostics.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:activities/activities.dart';
 import 'package:furtive/views/map_camera.dart';
 import 'package:furtive/app/bottom_navigation_widget.dart';
+import 'package:furtive/app/global.dart';
+import 'package:furtive/app/lock_screen_controller.dart';
+import 'package:furtive/app/lock_screen_navigation.dart';
 import 'package:furtive/features/share/live_share_control.dart';
 import 'package:map_view/map_view.dart';
 import 'package:furtive/features/map/widgets/hold_to_confirm_button.dart';
 import 'package:furtive/features/activities/bloc/activities_bloc.dart';
 import 'package:furtive/features/activities/bloc/activities_event.dart';
 import 'package:furtive/features/activities/bloc/activities_state.dart';
+import 'package:furtive/features/activities/pages/activities_list_page.dart';
 import 'package:furtive/features/activities/pages/activity_detail_page.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/map/bloc/map_event.dart';
@@ -20,7 +29,10 @@ import 'package:furtive/features/map/pages/map_page.dart';
 import 'package:furtive/app/recording_bloc.dart';
 import 'package:furtive/app/recording_event.dart';
 import 'package:recording_session/recording_session.dart';
+import 'package:preferences/preferences.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:furtive/features/share/live_share_cubit.dart';
+import 'package:furtive/features/settings/settings_page.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
 import 'package:furtive/l10n/app_localizations.dart';
 import 'package:geo/geo.dart';
@@ -43,6 +55,30 @@ class _Recording extends Cubit<RecordingState> implements RecordingBloc {
   void add(RecordingEvent event) => events.add(event);
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _WatchRecording implements RecordingSession {
+  _WatchRecording(this.recording);
+  final _Recording recording;
+
+  @override
+  RecordingState get state => recording.state;
+  @override
+  Stream<RecordingState> watch() => recording.stream;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _OptedIn extends PreferencesRepository {
+  _OptedIn() : super.inMemory();
+
+  @override
+  Stream<PreferencesEntity> watch() => Stream.value(
+    PreferencesEntity(
+      mapTheme: MapThemeEntity.dark,
+      hasCompletedOnboarding: true,
+    ),
+  );
 }
 
 class _Activities extends Cubit<ActivitiesState> implements ActivitiesBloc {
@@ -514,6 +550,269 @@ void main() {
     expect(pushes.routes, hasLength(1));
     expect(find.byType(ActivityDetailPage), findsNothing);
     expect(find.byType(SnackBar), findsNothing);
+  });
+
+  Future<
+    ({
+      LockScreenNavigation guard,
+      GlobalKey<NavigatorState> navigator,
+      List<bool> flags,
+      List<bool> prompts,
+      List<Completer<bool>> replies,
+    })
+  >
+  mountGuardedShell(WidgetTester tester) async {
+    Global.app = PackageInfo(
+      appName: 'Furtive',
+      packageName: 'com.ethicnology.furtive',
+      version: '1.5.0',
+      buildNumber: '5',
+    );
+    const channel = MethodChannel('app.furtive/lock_screen');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final flags = <bool>[];
+    final prompts = <bool>[];
+    final replies = <Completer<bool>>[];
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'setShowWhenLocked') {
+        flags.add(call.arguments as bool);
+        return null;
+      }
+      expect(call.method, 'unlockForNavigation');
+      prompts.add(call.arguments as bool);
+      final result = Completer<bool>();
+      replies.add(result);
+      return result.future;
+    });
+    final preferences = _OptedIn();
+    recording.update(RecordingState(activity: activity()));
+    final controller = LockScreenController(
+      recording: _WatchRecording(recording),
+      preferences: preferences,
+    );
+    final guard = LockScreenNavigation(controller);
+    final navigator = GlobalKey<NavigatorState>();
+    addTearDown(() async {
+      guard.dispose();
+      await controller.dispose();
+      await preferences.close();
+      messenger.setMockMethodCallHandler(channel, null);
+      debugDefaultTargetPlatformOverride = null;
+    });
+    await tester.pumpWidget(
+      MultiBlocProvider(
+        providers: [
+          BlocProvider<MapBloc>.value(value: map),
+          BlocProvider<RecordingBloc>.value(value: recording),
+          BlocProvider<ActivitiesBloc>.value(value: activities),
+          BlocProvider<LiveShareCubit>.value(value: sharing),
+        ],
+        child: MaterialApp(
+          navigatorKey: navigator,
+          navigatorObservers: [guard],
+          scaffoldMessengerKey: guard.messengerKey,
+          locale: const Locale('en'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: BottomNavigationWidget(mapView: renderer, lockScreen: guard),
+        ),
+      ),
+    );
+    await tester.pump();
+    return (
+      guard: guard,
+      navigator: navigator,
+      flags: flags,
+      prompts: prompts,
+      replies: replies,
+    );
+  }
+
+  testWidgets('guarded live share keeps its snackbar and Stop action', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    sheet.status = ShareResultStatus.dismissed;
+    sharing.update(
+      const LiveShareState(
+        status: LiveShareStatus.active,
+        link: 'https://viewer.example/share/#v1.test',
+        connectedRelays: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Live connected'));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    shell.guard.messengerKey.currentState!.showSnackBar(
+      const SnackBar(content: Text('Activity history error')),
+    );
+    await tester.tap(find.text('Share activity'));
+    await tester.pumpAndSettle();
+
+    expect(sheet.calls, 1);
+    expect(shell.flags.last, isTrue);
+    expect(find.text('Activity history error'), findsNothing);
+    expect(find.text('Live sharing is still active.'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 9));
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Stop'));
+    expect(sharing.stopped, 1);
+  });
+
+  testWidgets('horizontal pointer scroll waits for authorization at pixel 0', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    final controller = tester
+        .widget<PageView>(find.byType(PageView))
+        .controller!;
+    tester.binding.handlePointerEvent(
+      const PointerScrollEvent(
+        kind: PointerDeviceKind.mouse,
+        position: Offset(400, 360),
+        scrollDelta: Offset(650, 0),
+      ),
+    );
+    expect(controller.position.pixels, 0);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.position.pixels, 0);
+    expect(shell.replies, hasLength(1));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(controller.page, 1);
+  });
+
+  testWidgets('tap from the map waits for the unlock result', (tester) async {
+    final (:guard, :navigator, :flags, :prompts, :replies) =
+        await mountGuardedShell(tester);
+    expect(flags, [false, true]);
+    await tester.tap(find.text('Activities'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+      tester
+          .widget<BottomNavigationBar>(find.byType(BottomNavigationBar))
+          .currentIndex,
+      0,
+    );
+    expect(find.text('Pause').hitTestable(), findsOneWidget);
+    expect(find.byType(ActivitiesListPage).hitTestable(), findsNothing);
+    expect(prompts, [true]);
+
+    // A missing answer only holds this action, not the recording controls,
+    // another tap, or rendering. Cancellation and channel errors also deny.
+    await tester.tap(find.text('Pause'));
+    expect(recording.events.last, isA<PauseRecording>());
+    await tester.tap(find.text('Activities'));
+    replies.last.complete(false);
+    await tester.pump();
+    expect(flags.last, isTrue);
+    await tester.tap(find.text('Share'));
+    replies.last.completeError(PlatformException(code: 'unavailable'));
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.tap(find.text('Share'));
+    await tester.pump();
+    expect(find.byType(AlertDialog), findsNothing);
+    replies.last.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(flags.last, isFalse);
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(flags.last, isTrue);
+
+    await tester.tap(find.text('Activities'));
+    final firstTap = replies.last;
+    await tester.tap(find.text('Settings'));
+    final secondTap = replies.last;
+    firstTap.complete(true);
+    secondTap.complete(true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.byType(ActivitiesListPage).hitTestable(), findsOneWidget);
+    expect(find.byType(SettingsPage).hitTestable(), findsNothing);
+    expect(flags.last, isFalse);
+    await tester.tap(find.text('Map'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(flags.last, isTrue);
+
+    final beforeDrag = prompts.length;
+    await tester.dragFrom(const Offset(400, 360), const Offset(-320, 0));
+    await tester.pumpAndSettle();
+    expect(prompts.length, beforeDrag + 1);
+    expect(find.text('Pause').hitTestable(), findsOneWidget);
+    replies.last.complete(false);
+
+    await tester.tap(find.text('Settings'));
+    expect(find.text('Preferences'), findsNothing);
+    replies.last.complete(true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Preferences').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Map'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(flags.last, isTrue);
+
+    // Routes not started by the shell are still observed, and the flag
+    // stays off until the overlay's reverse animation ends.
+    final mapContext = tester.element(find.byType(MapPage));
+    for (final open in <void Function()>[
+      () => navigator.currentState!.push<void>(
+        MaterialPageRoute(builder: (_) => const Text('Other route')),
+      ),
+      () => showModalBottomSheet<void>(
+        context: mapContext,
+        builder: (_) => const Text('Sheet'),
+      ),
+    ]) {
+      open();
+      await tester.pumpAndSettle();
+      expect(flags.last, isFalse);
+      navigator.currentState!.pop();
+      await tester.pump();
+      expect(flags.last, isFalse);
+      await tester.pumpAndSettle();
+      expect(flags.last, isTrue);
+    }
+
+    var undo = false;
+    final snackbar = guard.messengerKey.currentState!.showSnackBar(
+      SnackBar(
+        content: const Text('Deleted'),
+        action: SnackBarAction(label: 'Undo', onPressed: () => undo = true),
+      ),
+    );
+    guard.messengerKey.currentState!.showSnackBar(
+      const SnackBar(content: Text('Queued error')),
+    );
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(await snackbar.closed, isNot(SnackBarClosedReason.action));
+    expect(undo, isFalse);
+    expect(find.text('Deleted'), findsNothing);
+    expect(find.text('Queued error'), findsNothing);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    recording.update(const RecordingState());
+    await tester.pump();
+    expect(prompts.last, isFalse);
+    expect(flags.last, isFalse);
+    replies.last.complete(false);
+    await tester.pump();
+    expect(find.byType(ActivityDetailPage), findsNothing);
+    expect(
+      tester
+          .widget<BottomNavigationBar>(find.byType(BottomNavigationBar))
+          .currentIndex,
+      0,
+    );
   });
 
   testWidgets('stopping reports the finished recording, once', (tester) async {

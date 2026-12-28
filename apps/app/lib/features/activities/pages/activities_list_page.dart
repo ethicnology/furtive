@@ -13,10 +13,16 @@ import 'package:intl/intl.dart';
 import 'package:ui_kit/ui_kit.dart';
 
 class ActivitiesListPage extends StatefulWidget {
-  const ActivitiesListPage({super.key, this.activities, this.pickGpx});
+  const ActivitiesListPage({
+    super.key,
+    this.activities,
+    this.pickGpx,
+    this.isVisible,
+  });
 
   final ActivityRepository? activities;
   final Future<XFile?> Function()? pickGpx;
+  final bool Function()? isVisible;
 
   @override
   State<ActivitiesListPage> createState() => _ActivitiesListPageState();
@@ -30,6 +36,7 @@ class _ActivitiesListPageState extends State<ActivitiesListPage> {
   // docs/REVIEW-2026-07-FULL-APP.md.
   bool _openingActivity = false;
   bool _pickingImport = false;
+  bool get _visible => mounted && (widget.isVisible?.call() ?? true);
 
   @override
   void initState() {
@@ -83,14 +90,16 @@ class _ActivitiesListPageState extends State<ActivitiesListPage> {
       queued = true;
       // Lightweight "import started" toast — the success/failure result
       // arrives via the bloc listener below.
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(l10n.importStarted),
-          duration: const Duration(seconds: 1),
-        ),
-      );
+      if (_visible) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text(l10n.importStarted),
+            duration: const Duration(seconds: 1),
+          ),
+        );
+      }
     } catch (_) {
-      if (mounted) {
+      if (_visible) {
         messenger.showSnackBar(
           SnackBar(content: Text(l10n.importPickerFailed)),
         );
@@ -112,28 +121,32 @@ class _ActivitiesListPageState extends State<ActivitiesListPage> {
           setState(() => _pickingImport = false);
         }
         if (state.error != null) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(
-                state.error!.message,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodyMedium?.copyWith(color: Colors.white),
+          if (_visible) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  state.error!.message,
+                  style: Theme.of(
+                    context,
+                  ).textTheme.bodyMedium?.copyWith(color: Colors.white),
+                ),
+                backgroundColor: Colors.red,
+                duration: const Duration(seconds: 3),
               ),
-              backgroundColor: Colors.red,
-              duration: const Duration(seconds: 3),
-            ),
-          );
+            );
+          }
           context.read<ActivitiesBloc>().add(const ClearActivitiesFeedback());
           return;
         }
         if (state.importStatus == ActivityImportStatus.success) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              content: Text(l10n.importSuccess),
-              duration: const Duration(seconds: 2),
-            ),
-          );
+          if (_visible) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(l10n.importSuccess),
+                duration: const Duration(seconds: 2),
+              ),
+            );
+          }
           context.read<ActivitiesBloc>().add(const ClearActivitiesFeedback());
         }
       },
@@ -360,7 +373,7 @@ class _ActivitiesListPageState extends State<ActivitiesListPage> {
     final l10n = AppLocalizations.of(context);
     try {
       final activity = await _activities.fetchSingle(id);
-      if (!mounted) return;
+      if (!_visible) return;
       unawaited(
         navigator.push(
           MaterialPageRoute(
@@ -369,7 +382,7 @@ class _ActivitiesListPageState extends State<ActivitiesListPage> {
         ),
       );
     } catch (e) {
-      if (!mounted) return;
+      if (!_visible) return;
       messenger.showSnackBar(
         SnackBar(
           content: Text(l10n.activitiesLoadError),

@@ -13,6 +13,23 @@ import 'package:flutter/services.dart';
 class LockScreenFacade {
   static const _channel = MethodChannel('app.furtive/lock_screen');
 
+  /// A denied, cancelled or missing native reply never authorizes navigation.
+  /// With [prompt] off, leave the current screen alone if the device is locked.
+  Future<bool> unlockForNavigation({bool prompt = true}) async {
+    if (defaultTargetPlatform != TargetPlatform.android) return true;
+    try {
+      return await _channel.invokeMethod<bool>('unlockForNavigation', prompt) ??
+          false;
+    } catch (error, stack) {
+      logs.warning(
+        'Lock screen unlockForNavigation',
+        error: error,
+        trace: stack,
+      );
+      return false;
+    }
+  }
+
   Future<bool> setShowWhenLocked(bool enabled) async {
     if (defaultTargetPlatform != TargetPlatform.android) return true;
     try {

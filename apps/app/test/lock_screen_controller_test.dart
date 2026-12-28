@@ -83,11 +83,13 @@ void main() {
   LockScreenController startController({
     PreferencesRepository? preferencesOverride,
     RecordingSession? recordingOverride,
+    bool mapVisible = true,
   }) {
     final controller = LockScreenController(
       recording: recordingOverride ?? recording,
       preferences: preferencesOverride ?? preferences,
     );
+    if (mapVisible) controller.setMapVisible(true);
     addTearDown(controller.dispose);
     return controller;
   }
@@ -108,6 +110,17 @@ void main() {
 
     await setPreference(true);
     expect(calls, [false]);
+  });
+
+  test('a recovered recording stays hidden without a map report', () async {
+    await setPreference(true);
+    await recording.start();
+    final controller = startController(mapVisible: false);
+    await drainUpdates();
+    expect(calls, [false]);
+    controller.setMapVisible(true);
+    await drainUpdates();
+    expect(calls, [false, true]);
   });
 
   test('start and stop toggle visibility; fixes and pauses do not', () async {
@@ -231,12 +244,15 @@ void main() {
     await recording.score(fixAt(startedAt));
     await recording.close();
     recording = newSession();
-    startController();
+    final controller = startController(mapVisible: false);
 
     await recording.resumeOngoing();
     await drainUpdates();
 
     expect(recording.state.activity, isNotNull);
+    expect(calls, [false]);
+    controller.setMapVisible(true);
+    await drainUpdates();
     expect(calls, [false, true]);
   });
 
@@ -246,6 +262,7 @@ void main() {
       recording: recording,
       preferences: preferences,
     );
+    controller.setMapVisible(true);
     await recording.start();
     await drainUpdates();
     expect(calls, [false, true]);

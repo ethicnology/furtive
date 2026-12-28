@@ -37,6 +37,7 @@ class MapPage extends StatefulWidget {
     this.mapView,
     this.onRecordingCeased,
     this.shareControlBuilder,
+    this.runOutsideMap,
   });
 
   /// Builds the live-share control for this screen, or returns null when the
@@ -47,6 +48,7 @@ class MapPage extends StatefulWidget {
   /// password dialog, the still-active prompt, the error reporting — belongs
   /// to the share journey, which this page does not own.
   final Widget? Function(BuildContext context)? shareControlBuilder;
+  final Future<void> Function(Future<void> Function())? runOutsideMap;
 
   /// Called when the recording this page was showing ends.
   ///
@@ -78,6 +80,9 @@ class _MapPageState extends State<MapPage> with AutomaticKeepAliveClientMixin {
   bool get wantKeepAlive => true;
 
   StreamSubscription<RecordingState>? _stopSub;
+
+  Future<void> _outsideMap(Future<void> Function() action) =>
+      widget.runOutsideMap?.call(action) ?? action();
 
   @override
   void initState() {
@@ -299,22 +304,24 @@ class _MapPageState extends State<MapPage> with AutomaticKeepAliveClientMixin {
           // neutral world view instead of an endless spinner, then centre on the
           // first valid fix when it arrives.
           if (!shouldRenderMap(state)) {
-            return Center(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  const CircularProgressIndicator(),
-                  if (state.loadingStatus != null) ...[
-                    const SizedBox(height: 16),
-                    Text(
-                      _loadingMessage(
-                        AppLocalizations.of(context),
-                        state.loadingStatus!,
+            return Scaffold(
+              body: Center(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    const CircularProgressIndicator(),
+                    if (state.loadingStatus != null) ...[
+                      const SizedBox(height: 16),
+                      Text(
+                        _loadingMessage(
+                          AppLocalizations.of(context),
+                          state.loadingStatus!,
+                        ),
+                        style: Theme.of(context).textTheme.titleMedium,
                       ),
-                      style: Theme.of(context).textTheme.titleMedium,
-                    ),
+                    ],
                   ],
-                ],
+                ),
               ),
             );
           }
@@ -392,7 +399,11 @@ class _MapPageState extends State<MapPage> with AutomaticKeepAliveClientMixin {
                         ),
                         actions: [
                           TextButton(
-                            onPressed: LocationProviderDiagnostics.openSettings,
+                            onPressed: () => _outsideMap(() async {
+                              if (mounted) {
+                                await LocationProviderDiagnostics.openSettings();
+                              }
+                            }),
                             child: Text(
                               AppLocalizations.of(
                                 context,
@@ -515,7 +526,8 @@ class _MapPageState extends State<MapPage> with AutomaticKeepAliveClientMixin {
                   ),
                   onPause: () => recording.add(const PauseRecording()),
                   onStop: () => recording.add(const StopRecording()),
-                  onPickType: () async {
+                  onPickType: () => _outsideMap(() async {
+                    if (!context.mounted) return;
                     final picked = await showActivityTypePicker(
                       context,
                       selected: state.selectedActivityType,
@@ -523,7 +535,7 @@ class _MapPageState extends State<MapPage> with AutomaticKeepAliveClientMixin {
                       labelFor: (type) => activityTypeName(l10n, type),
                     );
                     if (picked != null) map.add(SelectActivityType(picked));
-                  },
+                  }),
                   shareControl: widget.shareControlBuilder?.call(context),
                 );
               },

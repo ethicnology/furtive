@@ -1,9 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:diagnostics/diagnostics.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:activities/testing.dart';
 import 'package:activities/activities.dart';
@@ -18,6 +20,8 @@ import 'package:furtive/features/activities/pages/activity_detail_page.dart';
 import 'package:furtive/l10n/app_localizations.dart';
 import 'package:geo/geo.dart';
 import 'package:ui_kit/ui_kit.dart';
+import 'package:share_plus_platform_interface/share_plus_platform_interface.dart'
+    show ShareParams, SharePlatform, ShareResult, ShareResultStatus;
 
 import 'support/fakes.dart';
 
@@ -49,6 +53,16 @@ class _UnavailableActivityRepository extends ActivityRepository {
   @override
   Future<ActivityEntity> fetchSingle(String activityId) async {
     throw StateError('Activity unavailable');
+  }
+}
+
+class _RecordingShareSheet extends SharePlatform {
+  final calls = <ShareParams>[];
+
+  @override
+  Future<ShareResult> share(ShareParams params) async {
+    calls.add(params);
+    return const ShareResult('test', ShareResultStatus.success);
   }
 }
 
@@ -104,8 +118,11 @@ void main() {
     startedAt: start,
     stoppedAt: null,
   );
+  final fakeSheet = _RecordingShareSheet();
 
+  setUpAll(() => SharePlatform.instance = fakeSheet);
   setUp(() {
+    fakeSheet.calls.clear();
     db = inMemoryDatabase();
     LocalDatabase.installSharedForTesting(db);
     bloc = _PageBloc();
@@ -425,7 +442,11 @@ void main() {
         isNull,
       );
       expect(find.text('No recorded route'), findsOneWidget);
+      // Android delivers the chooser's result before the activity resumes.
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       pending.complete();
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       await tester.pumpAndSettle();
       expect(menuOffered(tester), isTrue);
       expect(find.byType(SnackBar), findsOneWidget);
@@ -470,6 +491,106 @@ void main() {
     expect(find.textContaining('Share unavailable'), findsOneWidget);
     expect(menuOffered(tester), isTrue);
   });
+
+  for (final kind in ['GPX', 'image']) {
+    testWidgets(
+      '$kind export does not open a sheet after its page is covered',
+      (tester) async {
+        final temp = Directory.systemTemp.createTempSync('furtive-export-test');
+        addTearDown(() => temp.deleteSync(recursive: true));
+        const paths = MethodChannel('plugins.flutter.io/path_provider');
+        final preparing = Completer<void>();
+        final directory = Completer<String>();
+        var calls = 0;
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(paths, (
+          call,
+        ) {
+          expect(call.method, 'getTemporaryDirectory');
+          // Image sharing looks up the directory once to purge stale files and
+          // again after rendering, just before writing the new file.
+          if (++calls == (kind == 'image' ? 2 : 1)) {
+            preparing.complete();
+            return directory.future;
+          }
+          return Future.value(temp.path);
+        });
+        addTearDown(
+          () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            paths,
+            null,
+          ),
+        );
+
+        await tester.runAsync(() async {
+          await ActivityRepository().store(activity);
+          await pump(
+            tester,
+            ActivityDetailPage(
+              activity: activity,
+              mapView: _RecordingMapView(),
+              loadMapStyle: () async => null,
+              loadMilestoneInterval: () async => 1,
+            ),
+          );
+          Future<void> startExport() async {
+            if (kind == 'GPX') {
+              await tester.tap(find.byIcon(Icons.more_vert));
+              await tester.pumpAndSettle();
+              await tester.tap(find.text('Export GPX'));
+            } else {
+              await tester.tap(find.byIcon(Icons.share_rounded));
+            }
+            for (var i = 0; i < 4; i++) {
+              await tester.pump(const Duration(milliseconds: 100));
+            }
+          }
+
+          Future<void> until(bool Function() ready) async {
+            for (var i = 0; i < 100 && !ready(); i++) {
+              await Future<void>.delayed(const Duration(milliseconds: 15));
+              await tester.pump(const Duration(milliseconds: 15));
+            }
+            expect(ready(), isTrue);
+          }
+
+          await startExport();
+          await until(() => preparing.isCompleted);
+          final navigator = tester.state<NavigatorState>(
+            find.byType(Navigator),
+          );
+          unawaited(
+            navigator.push<void>(
+              MaterialPageRoute(
+                builder: (_) => const Scaffold(body: Text('Another page')),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          directory.complete(temp.path);
+          // Bring the original page back only once the operation has finished.
+          bool finished() => tester
+              .widgetList<PopupMenuButton<dynamic>>(
+                find.byWidgetPredicate(
+                  (w) => w is PopupMenuButton,
+                  skipOffstage: false,
+                ),
+              )
+              .any((w) => w.enabled);
+          await until(finished);
+          expect(fakeSheet.calls, isEmpty);
+          expect(temp.listSync(), isEmpty);
+          expect(find.byType(SnackBar), findsNothing);
+
+          navigator.pop();
+          await tester.pumpAndSettle();
+          await startExport();
+          await until(finished);
+          expect(fakeSheet.calls.single.files, hasLength(1));
+          expect(temp.listSync(), hasLength(1));
+        });
+      },
+    );
+  }
 
   testWidgets('failed map style still exposes empty route and statistics', (
     tester,
