@@ -1,4 +1,5 @@
 {
+  "offlineStorageFailed": "Impossibile aggiornare le mappe offline.",
   "activityDeleteWhileRecording": "Interrompi la registrazione prima di eliminare questa attività.",
   "importPickerFailed": "Impossibile aprire il selettore di file GPX. Riprova.",
   "mapRecordingProblem": "Qualcosa è andato storto durante la registrazione.",

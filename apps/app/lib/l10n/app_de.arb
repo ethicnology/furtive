@@ -1,4 +1,5 @@
 {
+  "offlineStorageFailed": "Offline-Karten konnten nicht aktualisiert werden.",
   "activityDeleteWhileRecording": "Beende die Aufzeichnung, bevor du diese Aktivität löschst.",
   "importPickerFailed": "GPX-Dateiauswahl konnte nicht geöffnet werden. Versuch es noch einmal.",
   "mapRecordingProblem": "Bei der Aufzeichnung ist etwas schiefgelaufen.",

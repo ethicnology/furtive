@@ -3,6 +3,20 @@ import 'package:furtive/features/offline_maps/offline_maps_cubit.dart';
 import 'package:furtive/features/offline_maps/offline_ledger.dart';
 import 'package:map_view/map_view.dart';
 
+class _FailingStore extends Fake implements OfflineTiles {
+  @override
+  Future<List<OfflineArea>> list() async => throw StateError('Read refused');
+
+  @override
+  Future<void> delete(int id) async => throw StateError('Delete refused');
+
+  @override
+  Future<void> clearCache() async => throw StateError('Cache clear refused');
+
+  @override
+  void dispose() {}
+}
+
 OfflineProgress progress({
   int done = 0,
   int total = 100,
@@ -94,6 +108,20 @@ void main() {
   });
 
   group('OfflineMapsCubit', () {
+    final operations = <String, Future<void> Function(OfflineMapsCubit)>{
+      'refresh': (cubit) => cubit.refresh(),
+      'delete area': (cubit) => cubit.deleteArea([1]),
+      'clear cache': (cubit) => cubit.clearCache(),
+    };
+    for (final operation in operations.entries) {
+      test('${operation.key} reports store failure without throwing', () async {
+        final cubit = OfflineMapsCubit(tiles: _FailingStore());
+        addTearDown(cubit.close);
+        await operation.value(cubit);
+        expect(cubit.state.loading, isFalse);
+      });
+    }
+
     test('an unsupported platform stops loading instead of hanging', () async {
       final cubit = OfflineMapsCubit();
       addTearDown(cubit.close);

@@ -1,4 +1,5 @@
 {
+  "offlineStorageFailed": "Offline mapy se nepodařilo aktualizovat.",
   "activityDeleteWhileRecording": "Před smazáním této aktivity ukončete záznam.",
   "importPickerFailed": "Výběr souboru GPX se nepodařilo otevřít. Zkus to znovu.",
   "mapRecordingProblem": "Při nahrávání se něco pokazilo.",

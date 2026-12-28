@@ -1,4 +1,5 @@
 {
+  "offlineStorageFailed": "Չհաջողվեց թարմացնել անցանց քարտեզները։",
   "activityDeleteWhileRecording": "Դադարեցրեք գրանցումը՝ այս ակտիվությունը ջնջելուց առաջ։",
   "importPickerFailed": "GPX ֆայլի ընտրիչը չհաջողվեց բացել։ Փորձիր նորից։",
   "mapRecordingProblem": "Գրառման ընթացքում ինչ-որ բան սխալ գնաց։",

@@ -447,6 +447,19 @@ void main() {
     expect(cubit.calls, contains('failureReported'));
   });
 
+  testWidgets('a storage failure uses a storage-specific message', (
+    tester,
+  ) async {
+    await pump(tester);
+    cubit.show(idle);
+    await tester.pumpAndSettle();
+    cubit.show(idle.copyWith(storageFailed: true));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not update offline maps.'), findsOneWidget);
+    expect(find.text('Download failed'), findsNothing);
+    expect(cubit.calls, contains('failureReported'));
+  });
+
   testWidgets('the radius moves in tens, up to a hundred', (tester) async {
     await pump(tester);
     cubit.show(idle);

@@ -36,6 +36,7 @@ class OfflineMapsState {
     this.storageBytes,
     this.download,
     this.failed = false,
+    this.storageFailed = false,
   });
 
   final bool loading;
@@ -49,6 +50,7 @@ class OfflineMapsState {
 
   /// Raised once when a download fails, cleared by whoever reported it.
   final bool failed;
+  final bool storageFailed;
 
   OfflineMapsState copyWith({
     bool? loading,
@@ -59,6 +61,7 @@ class OfflineMapsState {
     OfflineDownload? download,
     bool clearDownload = false,
     bool? failed,
+    bool? storageFailed,
   }) => OfflineMapsState(
     loading: loading ?? this.loading,
     supported: supported ?? this.supported,
@@ -67,6 +70,7 @@ class OfflineMapsState {
     storageBytes: storageBytes ?? this.storageBytes,
     download: clearDownload ? null : download ?? this.download,
     failed: failed ?? this.failed,
+    storageFailed: storageFailed ?? this.storageFailed,
   );
 
   int get keptBytes => costs.values.fold(0, (sum, cost) => sum + cost.bytes);
@@ -89,7 +93,10 @@ class OfflineMapsState {
 /// screen, at the rate it had before. What kills a download is losing the
 /// manager, not losing the foreground.
 class OfflineMapsCubit extends Cubit<OfflineMapsState> {
-  OfflineMapsCubit() : super(const OfflineMapsState());
+  OfflineMapsCubit({OfflineTiles? tiles})
+    : _tiles = tiles,
+      _opened = tiles != null,
+      super(const OfflineMapsState());
 
   OfflineTiles? _tiles;
   OfflineLedger? _ledger;
@@ -114,7 +121,7 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
   DateTime? _lastRecorded;
   static const _recordEvery = Duration(seconds: 5);
 
-  bool _opened = false;
+  bool _opened;
 
   /// Prepares the store. Safe to call on every visit to the screen; the work
   /// happens once, and a download already running is left alone.
@@ -151,7 +158,7 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
     }
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() => _runStorageOperation('refresh', () async {
     final areas = await _tiles?.list() ?? const <OfflineArea>[];
     await _ledger?.retainOnly({for (final a in areas) a.key});
     final costs = await _ledger?.read() ?? const <String, OfflineAreaCost>{};
@@ -165,6 +172,18 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
         storageBytes: bytes,
       ),
     );
+  });
+
+  Future<void> _runStorageOperation(
+    String operation,
+    Future<void> Function() action,
+  ) async {
+    try {
+      await action();
+    } on Object catch (error, stack) {
+      logs.warning('Offline maps: $operation', error: error, trace: stack);
+      if (!isClosed) emit(state.copyWith(loading: false, storageFailed: true));
+    }
   }
 
   /// True when a download is already running, so a caller does not start a
@@ -290,12 +309,14 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
 
   void failureReported() {
     if (isClosed) return;
-    emit(state.copyWith(failed: false));
+    emit(state.copyWith(failed: false, storageFailed: false));
   }
 
   /// Throws away what accumulated behind the user, keeping what they chose.
   Future<void> clearCache() async {
-    await _tiles?.clearCache();
+    await _runStorageOperation('clear cache', () async {
+      await _tiles?.clearCache();
+    });
     await refresh();
   }
 
@@ -314,9 +335,11 @@ class OfflineMapsCubit extends Cubit<OfflineMapsState> {
   /// the row in place holding the rest.
   Future<void> deleteArea(List<int> regionIds) async {
     if (regionIds.any(isDownloadingInto)) return;
-    for (final id in regionIds) {
-      await _tiles?.delete(id);
-    }
+    await _runStorageOperation('delete area', () async {
+      for (final id in regionIds) {
+        await _tiles?.delete(id);
+      }
+    });
     await refresh();
   }
 

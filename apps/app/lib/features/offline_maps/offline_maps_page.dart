@@ -228,13 +228,18 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     return BlocConsumer<OfflineMapsCubit, OfflineMapsState>(
-      listenWhen: (previous, current) => previous.failed != current.failed,
+      listenWhen: (previous, current) =>
+          (!previous.failed && current.failed) ||
+          (!previous.storageFailed && current.storageFailed),
       listener: (context, state) {
-        if (!state.failed) return;
         _show(
           ScaffoldMessenger.of(context),
           SnackBar(
-            content: Text(l10n.offlineFailed),
+            content: Text(
+              state.storageFailed
+                  ? l10n.offlineStorageFailed
+                  : l10n.offlineFailed,
+            ),
             backgroundColor: AppColors.destructive.background,
           ),
         );

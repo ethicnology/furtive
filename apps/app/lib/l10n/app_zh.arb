@@ -1,4 +1,5 @@
 {
+  "offlineStorageFailed": "无法更新离线地图。",
   "activityDeleteWhileRecording": "请先停止记录，再删除此活动。",
   "importPickerFailed": "无法打开 GPX 文件选择器。请重试。",
   "mapRecordingProblem": "记录过程中出了问题。",

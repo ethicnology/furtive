@@ -339,6 +339,7 @@
   "offlineUnsupported": "Offline areas are not available on this device",
   "offlineDelete": "Delete",
   "offlineFailed": "Download failed",
+  "offlineStorageFailed": "Could not update offline maps.",
   "offlineStorageTitle": "Map storage",
   "offlineStorageOnDevice": "{mb} MB on this device",
   "@offlineStorageOnDevice": {
