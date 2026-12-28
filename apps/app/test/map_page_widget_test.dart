@@ -660,6 +660,34 @@ void main() {
     expect(sharing.stopped, 1);
   });
 
+  testWidgets('activity Undo survives temporary loss of window focus', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    await tester.tap(find.text('Activities'));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.byType(ActivitiesListPage).hitTestable(), findsOneWidget);
+    expect(shell.flags.last, isFalse);
+
+    var didUndo = false;
+    shell.guard.messengerKey.currentState!.showSnackBar(
+      SnackBar(
+        content: const Text('Deleted'),
+        action: SnackBarAction(label: 'Undo', onPressed: () => didUndo = true),
+      ),
+    );
+    await tester.pumpAndSettle();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+
+    expect(find.widgetWithText(SnackBarAction, 'Undo'), findsOneWidget);
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Undo'));
+    expect(didUndo, isTrue);
+  });
+
   testWidgets('horizontal pointer scroll waits for authorization at pixel 0', (
     tester,
   ) async {
