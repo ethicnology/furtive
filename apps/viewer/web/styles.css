@@ -74,6 +74,7 @@ svg { display: block; width: 1.125em; height: 1.125em; flex: none; fill: none; s
 .action:disabled, #map-toggle:not(.active) { color: #fff; background: var(--raised); border-color: var(--outline); }
 .action:disabled { color: var(--muted); }
 .action:focus-visible { outline-color: #000; box-shadow: 0 0 0 .35rem var(--mint); }
+#directions { text-decoration: none; }
 .map-stage:has(#fatal:not([hidden]), #password-prompt:not([hidden])) .map-actions { display: none; }
 .map-stage:has(#map-unavailable:not([hidden])) .leaflet-tile-pane { visibility: hidden; }
 #follow-toggle:disabled { display: none; }
@@ -107,12 +108,19 @@ svg { display: block; width: 1.125em; height: 1.125em; flex: none; fill: none; s
   .map-actions { right: max(1.5rem, env(safe-area-inset-right)); }
 }
 
-@media (orientation: landscape) and (max-height: 36rem) and (min-width: 37rem) {
+@media (orientation: portrait) and (max-width: 22rem) and (max-height: 38rem) {
+  #directions { margin-bottom: 2.55rem; }
+}
+
+@media (orientation: landscape) and (max-height: 36rem) and (min-width: 35rem) {
   .stats { max-width: 48rem; grid-template-columns: minmax(9rem, 1fr) minmax(0, 1.4fr); gap: .35rem 1.5rem; padding-block: .5rem; }
   .identity, .elapsed { grid-column: 1; }
   .elapsed { justify-content: start; align-content: start; }
   .metric-grid { grid-column: 2; grid-row: 1 / span 2; }
   .session-info { grid-column: 1 / -1; }
   .app-shell { grid-template-rows: auto minmax(15rem, 1fr); }
-  .map-actions { grid-auto-flow: column; }
+}
+
+@media (orientation: landscape) and (max-height: 22rem) and (min-width: 35rem) {
+  .app-shell { grid-template-rows: auto minmax(12rem, 1fr); }
 }

@@ -60,6 +60,10 @@
     <main class="map-stage">
       <div id="map" aria-label="Live activity map"></div>
       <div id="map-actions" class="map-actions" role="group" aria-label="Map controls">
+        <a id="directions" class="action" aria-label="Directions (opens an external maps app)" rel="noopener noreferrer" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 19v-6a4 4 0 0 1 4-4h10m-5-5 5 5-5 5"/></svg>
+          <span class="action-label">Directions</span>
+        </a>
         <button id="follow-toggle" class="action active" type="button" aria-pressed="true" disabled>
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3"/></svg>
           <span class="action-label">Following</span>

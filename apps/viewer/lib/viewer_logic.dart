@@ -5,6 +5,32 @@ const viewerMaximumFutureSkew = Duration(minutes: 2);
 const maxRawShareFragmentLength = ShareLink.maxFragmentLength * 3 + 16;
 const viewerStaleAfter = Duration(seconds: 20);
 
+final _androidUserAgent = RegExp(r'\bAndroid\b', caseSensitive: false);
+final _appleMobileUserAgent = RegExp(
+  r'\b(iPhone|iPad|iPod)\b',
+  caseSensitive: false,
+);
+
+/// A destination for the latest accepted position, if the platform is known.
+Uri? viewerDirectionsUri(String userAgent, SharePosition? position) {
+  if (position == null) return null;
+  final android = _androidUserAgent.hasMatch(userAgent);
+  if (!android && !_appleMobileUserAgent.hasMatch(userAgent)) return null;
+
+  String coordinate(double value) {
+    final fixed = value.toStringAsFixed(6);
+    return fixed == '-0.000000' ? '0.000000' : fixed;
+  }
+
+  final destination =
+      '${coordinate(position.latitude)},${coordinate(position.longitude)}';
+  return Uri.parse(
+    android
+        ? 'geo:$destination?q=$destination'
+        : 'https://maps.apple.com/?daddr=$destination',
+  );
+}
+
 Duration? viewerFixAge(DateTime? lastFixAt, DateTime now) {
   if (lastFixAt == null) return null;
   final age = now.difference(lastFixAt);

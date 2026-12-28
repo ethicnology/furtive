@@ -78,6 +78,8 @@ The viewer and threat model live in [`apps/viewer/`](apps/viewer/) and
 share because its ephemeral keys are deliberately never persisted; recording
 resume remains independent.
 
+On Android and iOS, the viewer can open the last known position in an external maps app.
+
 ## Development
 
 The repository is a Dart pub workspace: `apps/app` is the Flutter

@@ -124,6 +124,7 @@ class LiveViewer {
   late final web.HTMLElement _activityNote = _element('activity-note');
   late final web.HTMLElement _mapUnavailable = _element('map-unavailable');
   late final web.HTMLElement _mapActions = _element('map-actions');
+  late final web.HTMLElement _directions = _element('directions');
   late final web.HTMLElement _shareEnded = _element('share-ended');
   late final web.HTMLButtonElement _mapButton = _button('map-toggle');
   late final web.HTMLButtonElement _followButton = _button('follow-toggle');
@@ -504,10 +505,12 @@ class LiveViewer {
       return;
     }
     if (firstPosition) _ensureMap();
-    _latestStatus = _track.lastOrNull?.status;
+    final track = _track;
+    final latest = track.last;
+    _latestStatus = latest.status;
     _renderTelemetry();
-    _renderTrack();
-    if (_track.lastOrNull case final latest?) _follow(latest);
+    _renderTrack(track, latest);
+    _follow(latest);
     if (firstPosition) {
       _loading.setAttribute('hidden', '');
       _followButton.disabled = false;
@@ -617,10 +620,10 @@ class LiveViewer {
     if (layer != null) _map?.removeLayer(layer);
   }
 
-  void _renderTrack() {
+  void _renderTrack(List<SharePosition> points, SharePosition latest) {
     final map = _map;
-    final track = reduceTrackForDisplay(_track);
-    if (map == null || track.isEmpty) return;
+    if (map == null) return;
+    final track = reduceTrackForDisplay(points);
     for (final layer in _lineLayers) {
       map.removeLayer(layer);
     }
@@ -662,7 +665,6 @@ class LiveViewer {
         ..add(line);
     }
 
-    final latest = track.last;
     final marker = _positionMarker;
     if (marker == null) {
       final icon = _createDivIcon(
@@ -682,6 +684,17 @@ class LiveViewer {
       ).addTo(map);
     } else {
       marker.setLatLng(_latLng(latest));
+    }
+    final destination = viewerDirectionsUri(
+      web.window.navigator.userAgent,
+      latest,
+    );
+    if (destination != null) {
+      _directions.setAttribute('href', destination.toString());
+      if (destination.scheme == 'https') {
+        _directions.setAttribute('target', '_blank');
+      }
+      _directions.removeAttribute('hidden');
     }
   }
 

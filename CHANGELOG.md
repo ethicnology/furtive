@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Default builds no longer require a `PROTOMAPS_KEY`.
+- **Directions in the live-share viewer.** On Android and iOS, open the last known position in an external maps app.
 
 ### Changed
 - **Older keyless builds were tileless; this one isn't by default.** With `mapTilesEnabled` on by default, the app requests the areas of the map you view from `maps.bullbitcoin.com`. Switch off “Map tiles” in Settings → Preferences to make zero tile requests.

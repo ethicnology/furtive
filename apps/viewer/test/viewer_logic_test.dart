@@ -3,7 +3,63 @@ import 'package:furtive_share/furtive_share.dart';
 import 'package:nostr/nostr.dart';
 import 'package:test/test.dart';
 
+const _android = 'Mozilla/5.0 (Linux; Android 15; Pixel 9) Mobile';
+
 void main() {
+  group('Directions destination', () {
+    SharePosition position(double latitude, double longitude) => SharePosition(
+      time: DateTime.utc(2026),
+      latitude: latitude,
+      longitude: longitude,
+      status: SharePointStatus.active,
+    );
+
+    test('Android uses geo even if the user agent also matches iOS', () {
+      final latest = position(-45.1234568, -73.0123454);
+      const expected = 'geo:-45.123457,-73.012345?q=-45.123457,-73.012345';
+      expect(viewerDirectionsUri(_android, latest).toString(), expected);
+      expect(
+        viewerDirectionsUri('$_android iPhone', latest).toString(),
+        expected,
+      );
+    });
+
+    test('iPhone, iPad and iPod use Apple Maps', () {
+      for (final device in ['iPhone', 'iPad', 'iPod']) {
+        expect(
+          viewerDirectionsUri(
+            'Mozilla/5.0 ($device)',
+            position(45, -73),
+          ).toString(),
+          'https://maps.apple.com/?daddr=45.000000,-73.000000',
+        );
+      }
+    });
+
+    test('unknown platforms and missing positions have no link', () {
+      expect(
+        viewerDirectionsUri(
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15',
+          position(45, -73),
+        ),
+        isNull,
+      );
+      expect(viewerDirectionsUri('NotAndroid', position(45, -73)), isNull);
+      expect(viewerDirectionsUri(_android, null), isNull);
+    });
+
+    test('writes small values in fixed notation without negative zero', () {
+      expect(
+        viewerDirectionsUri(_android, position(-4e-7, 1e-6)).toString(),
+        'geo:0.000000,0.000001?q=0.000000,0.000001',
+      );
+      expect(
+        viewerDirectionsUri('iPhone', position(-0.0, -9e-7)).toString(),
+        'https://maps.apple.com/?daddr=0.000000,-0.000001',
+      );
+    });
+  });
+
   group('viewer clock', () {
     final start = DateTime.utc(2026);
     final fix = start.add(const Duration(hours: 1));
@@ -165,16 +221,25 @@ void main() {
       DateTime time, {
       double distance = 100,
       Duration elapsed = const Duration(minutes: 1),
+      double latitude = 45,
+      bool finished = false,
     }) => ShareUpdate(
       position: SharePosition(
         time: time,
-        latitude: 45,
+        latitude: latitude,
         longitude: -73,
         status: SharePointStatus.active,
       ),
       startedAt: DateTime.utc(2026, 7, 31, 10),
       distanceMeters: distance,
       elapsed: elapsed,
+      finished: finished,
+    );
+
+    Uri? destination(ViewerTrackState state) =>
+        viewerDirectionsUri(_android, state.points.lastOrNull);
+    final knownDestination = Uri.parse(
+      'geo:45.000000,-73.000000?q=45.000000,-73.000000',
     );
 
     test('rejects stale and implausibly future positions', () {
@@ -211,12 +276,13 @@ void main() {
       expect(state.add(latest, now: now), ViewerUpdateResult.duplicate);
       expect(
         state.add(
-          updateAt(now.subtract(const Duration(seconds: 10)), distance: 100),
+          updateAt(now.subtract(const Duration(seconds: 10)), latitude: 46),
           now: now,
         ),
         ViewerUpdateResult.accepted,
       );
       expect(state.points, hasLength(2));
+      expect(destination(state), knownDestination);
       expect(state.lastFixAt, now);
       expect(state.distanceMeters, 500);
       expect(state.elapsed, const Duration(minutes: 5));
@@ -260,6 +326,7 @@ void main() {
 
       expect(state.add(ended, now: now), ViewerUpdateResult.duplicate);
       expect(state.finished, isTrue, reason: 'dedup must not swallow the flag');
+      expect(destination(state), knownDestination);
     });
 
     test('a final update refused as stale still ends the share', () {
@@ -279,6 +346,7 @@ void main() {
 
       expect(state.add(ended, now: now), ViewerUpdateResult.tooOld);
       expect(state.points, isEmpty);
+      expect(destination(state), isNull);
       expect(state.lastFixAt, isNull);
       expect(state.startedAt, isNull);
       expect(state.distanceMeters, 0);
@@ -288,6 +356,33 @@ void main() {
         isTrue,
         reason: 'a viewer opening late reads the end from the snapshot',
       );
+    });
+
+    test('an expired terminal fix does not replace a known destination', () {
+      final state = ViewerTrackState();
+      expect(state.add(updateAt(now), now: now), ViewerUpdateResult.accepted);
+      final ended = updateAt(
+        now.subtract(const Duration(hours: 2)),
+        latitude: 46,
+        finished: true,
+      );
+      expect(state.add(ended, now: now), ViewerUpdateResult.tooOld);
+      expect(state.finished, isTrue);
+      expect(destination(state), knownDestination);
+    });
+
+    test('a valid fix received after the end flag supplies a destination', () {
+      final state = ViewerTrackState();
+      final ended = updateAt(
+        now.subtract(const Duration(hours: 2)),
+        latitude: 46,
+        finished: true,
+      );
+      expect(state.add(ended, now: now), ViewerUpdateResult.tooOld);
+      expect(destination(state), isNull);
+      expect(state.add(updateAt(now), now: now), ViewerUpdateResult.accepted);
+      expect(state.finished, isTrue);
+      expect(destination(state), knownDestination);
     });
 
     test('uses the transmitted start across a long pause', () {

@@ -4,6 +4,8 @@ Read-only Dart Web application. It shares `packages/furtive_share` with the
 mobile app and uses Leaflet directly through JS interop; Flutter, CanvasKit,
 MapLibre, storage, and sensors are intentionally absent.
 
+On Android and iOS, Directions opens an external maps app with the last known position, without sharing the link or accessing your location.
+
 ## Build
 
 From the repository root:
