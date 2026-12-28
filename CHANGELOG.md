@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Live Share keeps using relays that offer optional authentication.** The app and viewer no longer mistake a NIP-42 challenge for a refusal.
 - **Live positions stay publishable at full sensor precision.** The app rounds values only for sharing and omits unusable altitude or accuracy readings without losing the position.
 - **The viewer catches up after a long absence.** Returning to the tab refreshes live updates without interrupting a relay's retry delay.
-- **An ended share keeps its final position when the last update reaches a relay.** Someone opening the link later can still see where the share ended.
+- **Ending a live share waits briefly for relay confirmation of the final update and snapshot.** A viewer opening the link later can see where the share ended when a relay stored the snapshot.
 - **The viewer fits better in landscape.** Controls respect the screen's safe areas without squeezing the map unnecessarily.
 - **Undo remains available after opening the Android notification shade.** Returning to the activity list no longer dismisses the pending Undo.
 - **GPX imports keep their track distance when reopened.** Tracks with missing or implausible elevation readings can still be imported.
