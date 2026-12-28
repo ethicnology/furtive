@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'package:furtive_share/furtive_share.dart';
 
 const viewerMaximumUpdateAge = Duration(minutes: 15);
@@ -102,6 +104,43 @@ class RelayIngressLimiter {
 
   void didDequeue() {
     if (_queuedFrames > 0) _queuedFrames--;
+  }
+}
+
+/// A bounded FIFO for one relay, independent of its current socket.
+class RelayIngressQueue<T> {
+  final _limiter = RelayIngressLimiter();
+  final _frames = ListQueue<T>();
+  bool _draining = false;
+  bool _discarded = false;
+
+  bool get discarded => _discarded;
+
+  RelayIngressDecision admit(T frame, DateTime now) {
+    if (_discarded) throw StateError('Cannot reuse discarded relay ingress');
+    final decision = _limiter.admit(now);
+    if (decision == RelayIngressDecision.accepted) _frames.add(frame);
+    return decision;
+  }
+
+  Future<void> drain(Future<void> Function(T) process) async {
+    if (_draining || _discarded) return;
+    _draining = true;
+    try {
+      while (_frames.isNotEmpty) {
+        final frame = _frames.removeFirst();
+        _limiter.didDequeue();
+        await process(frame);
+      }
+    } finally {
+      _draining = false;
+    }
+  }
+
+  /// Also invalidates a frame still being processed asynchronously.
+  void discard() {
+    _discarded = true;
+    _frames.clear();
   }
 }
 

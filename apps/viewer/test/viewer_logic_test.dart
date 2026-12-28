@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:furtive_leaflet_viewer/viewer_logic.dart';
 import 'package:furtive_share/furtive_share.dart';
 import 'package:nostr/nostr.dart';
@@ -471,6 +473,51 @@ void main() {
       limiter.admit(now.add(const Duration(seconds: 10))),
       RelayIngressDecision.accepted,
     );
+  });
+
+  test(
+    'admitted relay frames drain serially across a socket replacement',
+    () async {
+      final ingress = RelayIngressQueue<String>();
+      final now = DateTime.utc(2026);
+      final decrypted = Completer<void>();
+      final applied = <String>[];
+      Future<void> process(String frame) async {
+        if (frame == 'in flight') await decrypted.future;
+        if (!ingress.discarded) applied.add(frame);
+      }
+
+      expect(ingress.admit('in flight', now), RelayIngressDecision.accepted);
+      final running = ingress.drain(process);
+      expect(ingress.admit('old queued', now), RelayIngressDecision.accepted);
+      expect(ingress.admit('replacement', now), RelayIngressDecision.accepted);
+      await ingress.drain(process);
+      expect(applied, isEmpty);
+      decrypted.complete();
+      await running;
+      expect(applied, ['in flight', 'old queued', 'replacement']);
+    },
+  );
+
+  test('discard invalidates both queued and in-flight relay frames', () async {
+    final ingress = RelayIngressQueue<int>();
+    final now = DateTime.utc(2026);
+    final decrypted = Completer<void>();
+    final started = <int>[];
+    final applied = <int>[];
+    ingress.admit(1, now);
+    final running = ingress.drain((frame) async {
+      started.add(frame);
+      await decrypted.future;
+      if (!ingress.discarded) applied.add(frame);
+    });
+    ingress.admit(2, now);
+    ingress.discard();
+    decrypted.complete();
+    await running;
+    expect(started, [1]);
+    expect(applied, isEmpty);
+    expect(() => ingress.admit(3, now), throwsStateError);
   });
 
   test('nostr deserialization rejects a forged signature', () {

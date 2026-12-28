@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:collection';
 import 'dart:js_interop';
 
 import 'package:furtive_share/furtive_share.dart';
@@ -12,6 +11,7 @@ const _shareKinds = [shareLiveKind, shareLastKnownKind];
 const _maxSeenEvents = 4096;
 const _maxRelayFrameCharacters = 64 * 1024;
 const _relayRefreshAfterHidden = Duration(seconds: 15);
+typedef _RelayFrame = (WebSocketChannel, String);
 
 /// Where the basemap comes from, fixed at compile time.
 ///
@@ -99,9 +99,7 @@ class LiveViewer {
   final _relayUp = <String, bool>{};
   final _rejectedRelays = <String>{};
   final _relayMessages = <String, String>{};
-  final _frameQueues = <String, ListQueue<String>>{};
-  final _frameLimiters = <String, RelayIngressLimiter>{};
-  final _drainingRelays = HashSet<WebSocketChannel>.identity();
+  final _relayIngress = <String, RelayIngressQueue<_RelayFrame>>{};
   final _lineLayers = <LeafletLayer>[];
 
   late final web.HTMLElement _loading = _element('map-loading');
@@ -362,7 +360,6 @@ class LiveViewer {
     if (!_isCurrentRelay(url, channel)) return;
     _channels.remove(url);
     _subscriptions.remove(url);
-    _clearRelayIngress(url);
     _setRelay(url, false);
     _scheduleReconnect(url);
   }
@@ -398,9 +395,10 @@ class LiveViewer {
       unawaited(channel.sink.close());
     }
     _channels.clear();
-    _frameQueues.clear();
-    _frameLimiters.clear();
-    _drainingRelays.clear();
+    for (final ingress in _relayIngress.values) {
+      ingress.discard();
+    }
+    _relayIngress.clear();
   }
 
   void _enqueueFrame(String url, WebSocketChannel channel, String raw) {
@@ -409,8 +407,11 @@ class LiveViewer {
       _rejectRelay(url, 'blocked: relay frame exceeded 64 KiB');
       return;
     }
-    final limiter = _frameLimiters.putIfAbsent(url, RelayIngressLimiter.new);
-    final decision = limiter.admit(DateTime.now().toUtc());
+    final ingress = _relayIngress.putIfAbsent(
+      url,
+      RelayIngressQueue<_RelayFrame>.new,
+    );
+    final decision = ingress.admit((channel, raw), DateTime.now().toUtc());
     if (decision != RelayIngressDecision.accepted) {
       _rejectRelay(
         url,
@@ -420,41 +421,19 @@ class LiveViewer {
       );
       return;
     }
-    _frameQueues.putIfAbsent(url, ListQueue<String>.new).add(raw);
-    if (_drainingRelays.add(channel)) unawaited(_drainRelay(url, channel));
-  }
-
-  Future<void> _drainRelay(String url, WebSocketChannel channel) async {
-    try {
-      final queue = _frameQueues[url];
-      final limiter = _frameLimiters[url];
-      while (_isCurrentRelay(url, channel) &&
-          queue != null &&
-          queue.isNotEmpty) {
-        final raw = queue.removeFirst();
-        limiter?.didDequeue();
-        await _onFrame(url, channel, raw);
-      }
-    } finally {
-      _drainingRelays.remove(channel);
-      final queue = _frameQueues[url];
-      if (_isCurrentRelay(url, channel) &&
-          queue != null &&
-          queue.isNotEmpty &&
-          _drainingRelays.add(channel)) {
-        unawaited(_drainRelay(url, channel));
-      }
-    }
-  }
-
-  void _clearRelayIngress(String url) {
-    _frameQueues.remove(url);
-    _frameLimiters.remove(url);
+    unawaited(
+      ingress.drain((frame) async {
+        try {
+          await _onFrame(url, ingress, frame);
+        } on Object catch (error) {
+          _log('Relay frame failed: ${error.runtimeType}');
+        }
+      }),
+    );
   }
 
   void _closeRelay(String url) {
     final channel = _channels.remove(url);
-    _clearRelayIngress(url);
     final subscription = _subscriptions.remove(url);
     if (subscription != null) unawaited(subscription.cancel());
     if (channel != null) unawaited(channel.sink.close());
@@ -463,6 +442,7 @@ class LiveViewer {
   void _rejectRelay(String url, String reason) {
     _relayMessages[url] = reason;
     _rejectedRelays.add(url);
+    _relayIngress.remove(url)?.discard();
     _closeRelay(url);
     _setRelay(url, false);
     _renderStatus();
@@ -470,13 +450,10 @@ class LiveViewer {
 
   Future<void> _onFrame(
     String url,
-    WebSocketChannel channel,
-    String raw,
+    RelayIngressQueue<_RelayFrame> ingress,
+    _RelayFrame frame,
   ) async {
-    if (raw.length > _maxRelayFrameCharacters) {
-      _log('Relay frame refused: too large');
-      return;
-    }
+    final (channel, raw) = frame;
     final Message message;
     try {
       message = Message.deserialize(raw);
@@ -486,14 +463,16 @@ class LiveViewer {
 
     if (message.messageType == MessageType.closed) {
       final body = message.message as Map<String, dynamic>;
-      _handleRelayClosed(
-        url,
-        body['message']?.toString() ?? 'subscription closed',
-      );
+      final reason = body['message']?.toString() ?? 'subscription closed';
+      if (_isCurrentRelay(url, channel) || isPermanentRelayClosure(reason)) {
+        _handleRelayClosed(url, reason);
+      }
       return;
     }
-    if (message.messageType == MessageType.eose ||
-        message.messageType == MessageType.event) {
+    final current = _isCurrentRelay(url, channel);
+    if (current &&
+        (message.messageType == MessageType.eose ||
+            message.messageType == MessageType.event)) {
       _reconnectBackoffs[url]!.receivedFrame(_startup.elapsed);
       _setRelay(url, true);
     }
@@ -502,7 +481,7 @@ class LiveViewer {
       return;
     }
     if (message.messageType == MessageType.notice) {
-      _setRelay(url, true);
+      if (current) _setRelay(url, true);
       return;
     }
     if (message.messageType != MessageType.event) return;
@@ -536,11 +515,11 @@ class LiveViewer {
         ];
       }
     } on Object {
-      // Remember malformed events too, but only on the current connection.
+      // Remember malformed events too, unless ingress was discarded.
     }
-    // A replacement can occur while decrypting. Let the new subscription
-    // replay that event instead of applying it from the superseded socket.
-    if (!_isCurrentRelay(url, channel) || !_seenEventIds.add(event.id)) return;
+    // A renewal must not lose an unrepeatable event already admitted. A stop
+    // or rejection, unlike a socket change, invalidates even in-flight work.
+    if (ingress.discarded || !_seenEventIds.add(event.id)) return;
     if (_seenEventIds.length > _maxSeenEvents) {
       _seenEventIds.remove(_seenEventIds.first);
     }
@@ -590,15 +569,16 @@ class LiveViewer {
   }
 
   void _handleRelayClosed(String url, String reason) {
-    final permanent = isPermanentRelayClosure(reason);
-    _relayMessages[url] = reason.length > 160
-        ? reason.substring(0, 160)
-        : reason;
-    if (permanent) _rejectedRelays.add(url);
+    final summary = reason.length > 160 ? reason.substring(0, 160) : reason;
+    if (isPermanentRelayClosure(reason)) {
+      _rejectRelay(url, summary);
+      return;
+    }
 
+    _relayMessages[url] = summary;
     _closeRelay(url);
     _setRelay(url, false);
-    if (!permanent) _scheduleReconnect(url);
+    _scheduleReconnect(url);
   }
 
   void _ensureMap() {
