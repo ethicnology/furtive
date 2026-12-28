@@ -402,6 +402,7 @@ class RecordingSession {
 
     final wasPaused = _state.isPaused;
     final now = _clock.nowUtc();
+    final previousPause = _pauseStartedAt;
     final completedPauses =
         _completedPauses +
         (wasPaused && _pauseStartedAt != null
@@ -437,6 +438,10 @@ class RecordingSession {
     _emit(
       _state.copyWith(
         isPaused: !wasPaused,
+        lastCompletedPauseStartedAt: wasPaused
+            ? previousPause
+            : _state.lastCompletedPauseStartedAt,
+        lastResumedAt: wasPaused ? now : _state.lastResumedAt,
         elapsedTime: elapsed.isNegative ? Duration.zero : elapsed,
       ),
     );
@@ -464,6 +469,8 @@ class RecordingSession {
           activity: null,
           elapsedTime: Duration.zero,
           isPaused: false,
+          lastCompletedPauseStartedAt: null,
+          lastResumedAt: null,
         ),
       );
     } catch (e, s) {

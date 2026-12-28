@@ -63,6 +63,7 @@ void main() {
   }
 
   LiveShareCubit buildCubit({
+    RecordingSession? recordingSource,
     String viewerBase = 'http://localhost:8080',
     List<String> relayUrls = const ['wss://relay.example'],
     LiveShareRelayConnector? relayConnector,
@@ -70,7 +71,7 @@ void main() {
     LiveShareUpdateEncryptor encryptUpdate = encryptShareUpdate,
     LiveShareSnapshotEncryptor encryptSnapshot = encryptShareSnapshot,
   }) => LiveShareCubit(
-    recording: recording,
+    recording: recordingSource ?? recording,
     relayConnector:
         relayConnector ??
         (_) async {
@@ -108,6 +109,369 @@ void main() {
     }
     return updates;
   }
+
+  Future<List<({int kind, List<ShareUpdate> updates})>> decryptEveryEvent(
+    String link,
+    Iterable<_FakeRelay> relays,
+  ) async {
+    final descriptor = ShareLink.parse(link);
+    final keys = deriveShareKeys(shareSecret: descriptor.shareSecret);
+    final packets = <({int kind, List<ShareUpdate> updates})>[];
+    for (final relay in relays) {
+      for (final event in relay.sent.map(Event.deserialize)) {
+        if (event.kind == shareLiveKind) {
+          packets.add((
+            kind: event.kind,
+            updates: [
+              await decryptShareUpdate(
+                payload: event.content,
+                recipientSecretKey: keys.recipientSecretKey,
+                publisherPublicKey: descriptor.publisherPublicKey,
+              ),
+            ],
+          ));
+        } else {
+          expect(event.kind, shareLastKnownKind);
+          final snapshot = await decryptShareSnapshot(
+            payload: event.content,
+            recipientSecretKey: keys.recipientSecretKey,
+            publisherPublicKey: descriptor.publisherPublicKey,
+          );
+          packets.add((kind: event.kind, updates: snapshot.updates));
+        }
+      }
+    }
+    return packets;
+  }
+
+  group('paused share privacy', () {
+    const active = ActivityPointStatusEntity.active;
+    const paused = ActivityPointStatusEntity.paused;
+    const lost = ActivityPointStatusEntity.signalLost;
+
+    ActivityPointEntity point(
+      Duration offset,
+      double latitude,
+      ActivityPointStatusEntity status,
+    ) => ActivityPointEntity(
+      position: fixAt(
+        startedAt.add(offset),
+        latitude: latitude,
+        longitude: latitude / 2,
+        elevation: latitude * 2,
+        accuracy: latitude / 4,
+      ),
+      time: startedAt.add(offset),
+      status: status,
+    );
+
+    ActivityEntity track(List<ActivityPointEntity> points) => ActivityEntity(
+      id: 'pause-fixture',
+      name: 'Test track',
+      description: '',
+      createdAt: startedAt,
+      startedAt: startedAt,
+      stoppedAt: null,
+      points: points,
+    );
+
+    void noPausedCoordinates(Iterable<ShareUpdate> updates) {
+      for (final update in updates) {
+        final position = update.position;
+        expect(position.latitude, lessThan(55));
+        expect(position.longitude, lessThan(27.5));
+        expect(position.elevation, lessThan(110));
+        expect(position.accuracy, lessThan(13.75));
+      }
+    }
+
+    testWidgets(
+      'freezes the last active fix through a long pause and final flush',
+      (tester) async {
+        final recording = _ManualRecording();
+        final backup = _FakeRelay();
+        final reconnected = _FakeRelay();
+        var backupOpens = 0;
+        final first = point(Duration.zero, 45, active);
+        final anchor = point(const Duration(seconds: 3), 46, active);
+        // Enter the pause after a signal-loss boundary, not at its coordinate.
+        final gap = point(const Duration(seconds: 4), 47, lost);
+        final privateFix = point(const Duration(seconds: 5), 60, paused);
+        final cubit = buildCubit(
+          recordingSource: recording,
+          relayUrls: ['wss://primary.example', 'wss://backup.example'],
+          relayConnector: (url) async => url.contains('primary')
+              ? relay
+              : backupOpens++ == 0
+              ? backup
+              : reconnected,
+        );
+        addTearDown(recording.close);
+        addTearDown(cubit.close);
+        recording.show(RecordingState(activity: track([first])));
+        final link = (await cubit.start())!;
+        await tester.pump();
+        clock.advance(const Duration(seconds: 3));
+        recording.show(RecordingState(activity: track([first, anchor])));
+        await tester.pump();
+        clock.advance(const Duration(seconds: 2));
+        final pausedActivity = track([first, anchor, gap, privateFix]);
+        recording.show(
+          RecordingState(activity: pausedActivity, isPaused: true),
+        );
+        await tester.pump();
+
+        noPausedCoordinates(
+          (await decryptEveryEvent(link, [
+            relay,
+            backup,
+          ])).expand((p) => p.updates),
+        );
+        // A paused recording emits nothing here: cadence cannot depend on GPS.
+        clock.advance(LiveShareCubit.liveCadence);
+        await tester.pump(LiveShareCubit.liveCadence);
+        final heartbeat = (await decryptEveryEvent(link, [relay])).last;
+        expect(heartbeat.kind, shareLiveKind);
+        expect(heartbeat.updates.single.position.time, clock.nowUtc());
+        expect(heartbeat.updates.single.position.latitude, 46);
+        clock.advance(const Duration(minutes: 16));
+        await tester.pump(const Duration(minutes: 16));
+        final latest = (await decryptEveryEvent(link, [relay])).last;
+        expect(latest.kind, shareLastKnownKind);
+        expect(latest.updates.last.position.time, clock.nowUtc());
+        expect(latest.updates.last.position.status, SharePointStatus.paused);
+
+        final alreadySent = relay.sent.length;
+        await backup.close();
+        await tester.pump();
+        clock.advance(const Duration(seconds: 1));
+        await tester.pump(const Duration(seconds: 1));
+        expect(
+          relay.sent,
+          hasLength(alreadySent),
+          reason: 'catch-up is relay-local',
+        );
+        final catchUp = (await decryptEveryEvent(link, [reconnected])).single;
+        expect(catchUp.kind, shareLastKnownKind);
+        expect(
+          clock.nowUtc().difference(catchUp.updates.last.position.time),
+          lessThan(const Duration(seconds: 10)),
+        );
+        recording.show(const RecordingState());
+        await tester.pump();
+
+        for (final target in [relay, reconnected]) {
+          final packets = await decryptEveryEvent(link, [target]);
+          expect(packets[packets.length - 2].kind, shareLiveKind);
+          expect(packets.last.kind, shareLastKnownKind);
+          expect(packets.last.updates.last.finished, isTrue);
+          expect(packets[packets.length - 2].updates.single.finished, isTrue);
+          final updates = packets.expand((p) => p.updates);
+          noPausedCoordinates(updates);
+          final pausedUpdates = updates.where(
+            (update) => update.position.status == SharePointStatus.paused,
+          );
+          expect(pausedUpdates, isNotEmpty);
+          for (final update in pausedUpdates) {
+            expect(update.position.latitude, 46);
+            expect(update.position.longitude, 23);
+            expect(update.position.elevation, 92);
+            expect(update.position.accuracy, 11.5);
+            expect(
+              update.distanceMeters,
+              closeTo(pausedActivity.activeDistanceMeters, .005),
+            );
+            expect(update.elapsed, pausedActivity.activeDuration);
+          }
+        }
+        noPausedCoordinates(
+          (await decryptEveryEvent(link, [backup])).expand((p) => p.updates),
+        );
+      },
+    );
+
+    for (final armed in [false, true]) {
+      for (final hasAnchor in [false, true]) {
+        testWidgets(
+          'paused share ${armed ? 'armed before recording' : 'started during pause'} '
+          '${hasAnchor ? 'with' : 'without'} an active fix',
+          (tester) async {
+            final recording = _ManualRecording();
+            final cubit = buildCubit(recordingSource: recording);
+            addTearDown(recording.close);
+            addTearDown(cubit.close);
+            final saved = [
+              if (hasAnchor) point(Duration.zero, 44, active),
+              point(const Duration(seconds: 2), 60, paused),
+            ];
+            final alreadyPaused = RecordingState(
+              activity: track(saved),
+              isPaused: true,
+            );
+            clock.advance(const Duration(seconds: 2));
+            if (!armed) recording.show(alreadyPaused);
+            final link = (await cubit.start())!;
+            if (armed) recording.show(alreadyPaused);
+            await tester.pump();
+            final initial = await decryptEveryEvent(link, [relay]);
+            final updates = initial.expand((p) => p.updates);
+            noPausedCoordinates(updates);
+            if (hasAnchor) {
+              expect(
+                initial.map((p) => p.kind).toSet(),
+                containsAll([shareLiveKind, shareLastKnownKind]),
+              );
+              expect(updates.map((update) => update.position.status).toSet(), {
+                SharePointStatus.paused,
+              });
+              expect(
+                updates.every((update) => update.position.latitude == 44),
+                isTrue,
+              );
+            } else {
+              expect(initial, isEmpty);
+            }
+            clock.advance(const Duration(seconds: 6));
+            // Resume and append a previously buffered paused fix and the first
+            // active fix in one recording state. A delayed fix reached the
+            // recorder after resume but predates the actual resume time.
+            recording.show(
+              RecordingState(
+                activity: track([
+                  ...saved,
+                  point(const Duration(seconds: 3), 61, paused),
+                  point(const Duration(milliseconds: 3500), 62, active),
+                  point(const Duration(seconds: 5), 49, active),
+                ]),
+                lastCompletedPauseStartedAt: startedAt.add(
+                  const Duration(seconds: 2),
+                ),
+                lastResumedAt: startedAt.add(const Duration(seconds: 4)),
+              ),
+            );
+            await tester.pump();
+            final liveAfterResume = (await decryptEveryEvent(link, [
+              relay,
+            ])).where((p) => p.kind == shareLiveKind).last.updates.single;
+            expect(liveAfterResume.position.latitude, 49);
+            expect(
+              liveAfterResume.position.time,
+              startedAt.add(const Duration(seconds: 5)),
+            );
+            await cubit.stop();
+            final all = await decryptEveryEvent(link, [relay]);
+            noPausedCoordinates(all.expand((p) => p.updates));
+            expect(all.last.kind, shareLastKnownKind);
+            expect(all.last.updates.last.position.latitude, 49);
+            expect(
+              all.last.updates.last.position.status,
+              SharePointStatus.active,
+            );
+          },
+        );
+      }
+    }
+
+    testWidgets('a previously delayed fix cannot become the frozen anchor', (
+      tester,
+    ) async {
+      final recording = _ManualRecording();
+      final cubit = buildCubit(recordingSource: recording);
+      addTearDown(recording.close);
+      addTearDown(cubit.close);
+      clock.advance(const Duration(seconds: 6));
+      recording.show(
+        RecordingState(
+          activity: track([
+            point(Duration.zero, 44, active),
+            point(const Duration(seconds: 2), 60, paused),
+            point(const Duration(seconds: 3), 62, active),
+          ]),
+          isPaused: true,
+          lastCompletedPauseStartedAt: startedAt.add(
+            const Duration(seconds: 1),
+          ),
+          lastResumedAt: startedAt.add(const Duration(seconds: 4)),
+        ),
+      );
+      final link = (await cubit.start())!;
+      await tester.pump();
+      await cubit.stop();
+      final packets = await decryptEveryEvent(link, [relay]);
+      expect(
+        packets.map((packet) => packet.kind).toSet(),
+        containsAll([shareLiveKind, shareLastKnownKind]),
+      );
+      final updates = packets.expand((packet) => packet.updates);
+      noPausedCoordinates(updates);
+      expect(updates.every((update) => update.position.latitude == 44), isTrue);
+      expect(
+        updates.every(
+          (update) => update.position.status == SharePointStatus.paused,
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets(
+      'a whole pause batched between active emissions does not leak',
+      (tester) async {
+        final recording = _ManualRecording();
+        final cubit = buildCubit(recordingSource: recording);
+        addTearDown(recording.close);
+        addTearDown(cubit.close);
+        final first = point(Duration.zero, 44, active);
+        recording.show(RecordingState(activity: track([first])));
+        final link = (await cubit.start())!;
+        await tester.pump();
+        clock.advance(const Duration(seconds: 4));
+        recording.show(
+          RecordingState(
+            activity: track([
+              first,
+              point(const Duration(seconds: 3), 61, paused),
+              point(const Duration(seconds: 4), 49, active),
+            ]),
+          ),
+        );
+        await tester.pump();
+        await cubit.stop();
+        final all = await decryptEveryEvent(link, [relay]);
+        noPausedCoordinates(all.expand((packet) => packet.updates));
+        expect(all.last.updates.last.position.latitude, 49);
+      },
+    );
+
+    testWidgets('expiry cancels the paused heartbeat without a final publish', (
+      tester,
+    ) async {
+      final recording = _ManualRecording();
+      final cubit = buildCubit(recordingSource: recording);
+      addTearDown(recording.close);
+      addTearDown(cubit.close);
+      recording.show(
+        RecordingState(
+          activity: track([point(Duration.zero, 44, active)]),
+          isPaused: true,
+        ),
+      );
+      final link = (await cubit.start())!;
+      await tester.pump();
+      final before = relay.sent.length;
+      clock.advance(LiveShareCubit.shareLifetime);
+      await tester.pump(LiveShareCubit.shareLifetime);
+      await tester.pump(const Duration(seconds: 20));
+      expect(relay.sent, hasLength(before));
+      expect(cubit.state.isActive, isFalse);
+      expect(relay.closed, isTrue);
+      final existing = await decryptEveryEvent(link, [relay]);
+      noPausedCoordinates(existing.expand((packet) => packet.updates));
+      expect(
+        existing.expand((packet) => packet.updates).every((u) => !u.finished),
+        isTrue,
+      );
+    });
+  });
 
   group('share configuration', () {
     for (final viewer in ['', 'http://remote.example']) {
@@ -1175,6 +1539,27 @@ void main() {
 // This test connects only to its own loopback server, not Flutter's mock HTTP
 // client (which fails HTTP upgrades without ever opening a socket).
 class _RealHttpOverrides extends HttpOverrides {}
+
+class _ManualRecording implements RecordingSession {
+  final _changes = StreamController<RecordingState>.broadcast();
+
+  @override
+  RecordingState state = const RecordingState();
+
+  void show(RecordingState value) {
+    state = value;
+    _changes.add(value);
+  }
+
+  @override
+  Stream<RecordingState> watch() => _changes.stream;
+
+  @override
+  Future<void> close() => _changes.close();
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 class _FakeRelay implements LiveShareRelay {
   _FakeRelay({

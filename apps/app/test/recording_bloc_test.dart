@@ -229,6 +229,14 @@ void main() {
       verify: (bloc) {
         expect(bloc.state.isPaused, isFalse);
         expect(
+          bloc.state.lastCompletedPauseStartedAt,
+          start.add(const Duration(minutes: 5)),
+        );
+        expect(
+          bloc.state.lastResumedAt,
+          start.add(const Duration(minutes: 35)),
+        );
+        expect(
           bloc.state.elapsedTime,
           const Duration(minutes: 7),
           reason: '5 + 2 running; the 30 min pause must not count',

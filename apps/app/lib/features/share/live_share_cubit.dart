@@ -260,7 +260,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       _expiryTimer = Timer(shareLifetime, () {
         if (_session == session) unawaited(_teardown());
       });
-      _bindActivity(session, _recording.state.activity);
+      _bindActivity(session, _recording.state);
       emit(
         LiveShareState(
           status: LiveShareStatus.active,
@@ -311,6 +311,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   /// come.
   Future<void> _notifyEnd(_LiveShareSession session) async {
     session.finishing = true;
+    session.pauseHeartbeat?.cancel();
     if (session.history.isEmpty || _expireIfNeeded(session, _clock.nowUtc())) {
       return;
     }
@@ -322,16 +323,10 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     final terminalFrames = <String>[];
     if (disconnected.isNotEmpty) session.terminalFrames = terminalFrames;
     final last = session.history.last;
-    _queueUpdate(
-      session,
-      ShareUpdate(
-        position: last.position,
-        startedAt: last.startedAt,
-        distanceMeters: last.distanceMeters,
-        elapsed: last.elapsed,
-        finished: true,
-      ),
-    );
+    final endTime = session.lastRecordingPaused == true
+        ? _transitionTime(session)
+        : last.position.time;
+    _queueUpdate(session, _retimeUpdate(last, endTime, finished: true));
     final ready = Completer<void>();
     var accepting = true;
     Future<void> reconnect(String url) async {
@@ -391,6 +386,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   /// cannot touch a subsequent session.
   Future<void> _teardown() async {
     _generation++;
+    _session?.pauseHeartbeat?.cancel();
     _session = null;
     _expiryTimer?.cancel();
     _expiryTimer = null;
@@ -583,13 +579,29 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   ///
   /// Skips whatever is already recorded: an observer joining a run in progress
   /// wants the current position, not the whole track replayed at cadence.
-  void _bindActivity(_LiveShareSession session, ActivityEntity? activity) {
+  void _bindActivity(_LiveShareSession session, RecordingState recording) {
+    final activity = recording.activity;
     if (activity == null || session.activityId != null) return;
     session
       ..activityId = activity.id
       ..processedPointCount = activity.points.isEmpty
           ? 0
           : activity.points.length - 1;
+    final resumedAt = recording.lastResumedAt;
+    final pauseStartedAt = recording.lastCompletedPauseStartedAt;
+    for (final point in activity.points.reversed) {
+      final fixTime = point.position.time ?? point.time;
+      final takenDuringLastPause =
+          resumedAt != null &&
+          pauseStartedAt != null &&
+          !fixTime.isBefore(pauseStartedAt) &&
+          fixTime.isBefore(resumedAt);
+      if (point.status == ActivityPointStatusEntity.active &&
+          !takenDuringLastPause) {
+        session.lastActivePoint = point;
+        break;
+      }
+    }
   }
 
   void _onRecordingState(RecordingState recording) {
@@ -615,66 +627,120 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     // not a reason to end the share.
     if (session.activityId == null) {
       if (activity == null) return;
-      _bindActivity(session, activity);
+      _bindActivity(session, recording);
     }
     if (activity == null || activity.id != session.activityId) {
       unawaited(stop());
       return;
+    }
+    final resumed = session.lastRecordingPaused == true && !recording.isPaused;
+    session.lastRecordingPaused = recording.isPaused;
+    if (resumed) {
+      session.pauseHeartbeat?.cancel();
+      session.pauseHeartbeat = null;
+      session.publishNextActive = true;
     }
     if (activity.points.length > session.processedPointCount) {
       final start = session.processedPointCount;
       session.processedPointCount = activity.points.length;
       for (var index = start; index < activity.points.length; index++) {
         final point = activity.points[index];
+        if (point.status == ActivityPointStatusEntity.paused) {
+          // Batching can put paused fixes in an already-resumed state.
+          session.publishNextActive = true;
+          continue;
+        }
+        final resumeTime = recording.lastResumedAt;
+        if (resumeTime != null &&
+            (point.position.time ?? point.time).isBefore(resumeTime)) {
+          // Delayed fixes can reach the recorder after resume. A live
+          // signal-loss boundary retains its source fix's timestamp.
+          continue;
+        }
+        final isActive = point.status == ActivityPointStatusEntity.active;
+        if (isActive &&
+            (!recording.isPaused || session.pauseHeartbeat == null)) {
+          session.lastActivePoint = point;
+        }
+        if (recording.isPaused) continue;
+
         final status = _shareStatus(point.status);
         final statusChanged = status != session.lastPublishedStatus;
         final sinceLast = session.lastLiveAt == null
             ? null
             : point.time.difference(session.lastLiveAt!);
-        if (!statusChanged && sinceLast != null && sinceLast < liveCadence) {
+        if (!(isActive && session.publishNextActive) &&
+            !statusChanged &&
+            sinceLast != null &&
+            sinceLast < liveCadence) {
           continue;
         }
-
+        if (isActive) session.publishNextActive = false;
         final partial = activity.copyWith(
           points: activity.points.take(index + 1).toList(growable: false),
         );
-        _queueUpdate(
-          session,
-          ShareUpdate(
-            position: SharePosition(
-              time: point.time,
-              latitude: point.position.latitude,
-              longitude: point.position.longitude,
-              status: status,
-              elevation: point.position.elevation,
-              accuracy: point.position.accuracy,
-            ),
-            startedAt: activity.startedAt,
-            distanceMeters: partial.activeDistanceMeters,
-            elapsed: partial.activeDuration,
-          ),
-        );
+        _publishPoint(session, partial, point, status, point.time);
       }
     }
 
-    final pauseChanged = session.lastRecordingPaused != recording.isPaused;
-    session.lastRecordingPaused = recording.isPaused;
-    if (!pauseChanged || activity.points.isEmpty) return;
-    final status = recording.isPaused
-        ? SharePointStatus.paused
-        : SharePointStatus.active;
-    if (status == session.lastPublishedStatus) return;
-    final point = activity.points.last;
+    final anchor = session.lastActivePoint;
+    if (anchor == null) return;
+    if (recording.isPaused) {
+      if (session.pauseHeartbeat != null) return;
+      _publishPoint(
+        session,
+        activity,
+        anchor,
+        SharePointStatus.paused,
+        _transitionTime(session),
+      );
+      // No OS alarm, wake lock or location request. Only the existing share
+      // cadence needs a Dart timer while the frozen fix is on screen.
+      session.pauseHeartbeat = Timer.periodic(liveCadence, (_) {
+        final current = _recording.state;
+        if (_session != session ||
+            session.finishing ||
+            !current.isPaused ||
+            current.activity?.id != session.activityId) {
+          return;
+        }
+        final now = _clock.nowUtc();
+        if (_expireIfNeeded(session, now)) return;
+        final frozen = session.history.last;
+        if (now.difference(frozen.position.time) >= liveCadence) {
+          _queueUpdate(session, _retimeUpdate(frozen, now));
+        }
+      });
+    } else if (resumed &&
+        session.lastPublishedStatus == SharePointStatus.paused) {
+      _publishPoint(
+        session,
+        activity,
+        anchor,
+        SharePointStatus.active,
+        _transitionTime(session),
+      );
+    }
+  }
+
+  DateTime _transitionTime(_LiveShareSession session) {
     final now = _clock.nowUtc();
-    final transitionTime =
-        session.lastLiveAt != null && now.isBefore(session.lastLiveAt!)
-        ? session.lastLiveAt!
-        : now;
+    final last = session.lastLiveAt;
+    return last != null && now.isBefore(last) ? last : now;
+  }
+
+  void _publishPoint(
+    _LiveShareSession session,
+    ActivityEntity activity,
+    ActivityPointEntity point,
+    SharePointStatus status,
+    DateTime time,
+  ) {
     _queueUpdate(
       session,
       ShareUpdate(
         position: SharePosition(
-          time: transitionTime,
+          time: time,
           latitude: point.position.latitude,
           longitude: point.position.longitude,
           status: status,
@@ -685,6 +751,28 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         distanceMeters: activity.activeDistanceMeters,
         elapsed: activity.activeDuration,
       ),
+    );
+  }
+
+  ShareUpdate _retimeUpdate(
+    ShareUpdate update,
+    DateTime time, {
+    bool finished = false,
+  }) {
+    final position = update.position;
+    return ShareUpdate(
+      position: SharePosition(
+        time: time,
+        latitude: position.latitude,
+        longitude: position.longitude,
+        status: position.status,
+        elevation: position.elevation,
+        accuracy: position.accuracy,
+      ),
+      startedAt: update.startedAt,
+      distanceMeters: update.distanceMeters,
+      elapsed: update.elapsed,
+      finished: finished,
     );
   }
 
@@ -876,6 +964,9 @@ class _LiveShareSession {
   int? latestSnapshotSecond;
   SharePointStatus? lastPublishedStatus;
   bool? lastRecordingPaused;
+  ActivityPointEntity? lastActivePoint;
+  Timer? pauseHeartbeat;
+  bool publishNextActive = false;
 
   /// Guards against a second final update: the recording stream keeps
   /// delivering while the last publication is still in flight.

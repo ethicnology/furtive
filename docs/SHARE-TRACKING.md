@@ -401,11 +401,16 @@ Two defaults ship in the build configuration. Distributors can replace them with
 
 ## Boundaries in the app
 
-- **The publisher listens to `RecordingBloc`, never to the GPS stream.** It wants
-  recorded points — already past the quality gate, already carrying pause and
-  signal-loss status — so pause semantics come for free and the recording path is
-  not modified at all. A dead relay cannot cost a single point of trace, by
-  construction rather than by care.
+- **The publisher listens to the recording session, never to the GPS stream.**
+  It uses points already accepted by the recorder. It does not publish paused
+  fixes, even from a batch delivered after resume. The local recorder and map
+  still use their own data; a failed relay cannot interrupt recording.
+- **Pausing freezes the shared position.** The publisher keeps the last active
+  coordinates, elevation and accuracy. While the process can run, it sends that
+  same position marked `p` with a fresh timestamp every 10 seconds, even without
+  a GPS fix. Snapshots and the final update use the same frozen position. If no
+  active fix is known, nothing is published until an active fix arrives after
+  resume. This does not schedule a system wake-up or request a location fix.
 - **The publisher is opt-in and memory-only.** `LiveShareCubit` creates one
   ephemeral session when the user taps the live-share control. Regular points
   are sampled to 10 s, status transitions publish immediately, and snapshots

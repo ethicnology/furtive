@@ -208,8 +208,8 @@ async function until(check, message, timeout = 5000) {
   assert.fail(message);
 }
 
-async function open(t, { initialPosition = true, backup = false } = {}) {
-  const { href, events } = await (await fetch(`${origin}/fixture${backup ? '?backup' : ''}`)).json();
+async function open(t, { initialPosition = true, backup = false, paused = false } = {}) {
+  const { href, events } = await (await fetch(`${origin}/fixture${backup ? '?backup' : paused ? '?paused' : ''}`)).json();
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -429,6 +429,13 @@ test('terminal grace admits a late final snapshot, then closes sockets and pendi
   await evaluate('fixture.fireRetries()');
   assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
   assert.ok(await matches(6), 'the final destination remains available');
+});
+
+test('a late viewer sees the frozen position and PAUSED from the snapshot', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { initialPosition: false, paused: true });
+  await evaluate('fixture.sockets[0].deliver(7)');
+  await until(() => matches(0), 'fresh paused heartbeat bootstraps the frozen marker and destination');
+  assert.equal(await evaluate("document.querySelector('#freshness').textContent"), 'PAUSED');
 });
 
 test('foreground does not interrupt retry backoff after disconnection', { timeout: 15000 }, async t => {

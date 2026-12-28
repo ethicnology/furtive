@@ -73,6 +73,9 @@ relays. No account or long-term Nostr key is created, but relays see IP addresse
 and timing. An optional password is derived with Argon2id and must be sent
 separately from the link.
 
+Pausing freezes the shared position at the last active fix; fixes captured while
+paused are not published. The local recorder and map are unchanged.
+
 The viewer and threat model live in [`apps/viewer/`](apps/viewer/) and
 [`docs/SHARE-TRACKING.md`](docs/SHARE-TRACKING.md). On stop, the phone sends an
 end update if online; without it, the viewer shows the last position aging.

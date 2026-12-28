@@ -23,6 +23,7 @@ Future<void> main(List<String> args) async {
           await _fixture(
             origin,
             backup: request.uri.queryParameters.containsKey('backup'),
+            paused: request.uri.queryParameters.containsKey('paused'),
           ),
         ),
       );
@@ -56,6 +57,7 @@ Future<void> main(List<String> args) async {
 Future<Map<String, Object>> _fixture(
   String origin, {
   required bool backup,
+  required bool paused,
 }) async {
   final random = Random.secure();
   final publisher = Keys.generate();
@@ -102,11 +104,35 @@ Future<Map<String, Object>> _fixture(
     );
     events.add((jsonDecode(event.serialize()) as List).last);
   }
-  if (backup) {
+  if (backup || paused) {
+    final first = updates.first;
+    ShareUpdate at(DateTime time, SharePointStatus status) => ShareUpdate(
+      position: SharePosition(
+        time: time,
+        latitude: first.position.latitude,
+        longitude: first.position.longitude,
+        elevation: first.position.elevation,
+        accuracy: first.position.accuracy,
+        status: status,
+      ),
+      startedAt: now.subtract(const Duration(minutes: 20)),
+      distanceMeters: first.distanceMeters,
+      elapsed: first.elapsed,
+    );
     final snapshot = Event.from(
       kind: shareLastKnownKind,
       content: await encryptShareSnapshot(
-        snapshot: ShareSnapshot([updates[0], updates[1], updates[6]]),
+        snapshot: ShareSnapshot(
+          paused
+              ? [
+                  at(
+                    now.subtract(const Duration(minutes: 16)),
+                    SharePointStatus.active,
+                  ),
+                  at(now, SharePointStatus.paused),
+                ]
+              : [updates[0], updates[1], updates[6]],
+        ),
         publisherSecretKey: publisher.secret,
         recipientPublicKey: keys.recipientPublicKey,
       ),
