@@ -58,11 +58,11 @@ svg { display: block; width: 1.125em; height: 1.125em; flex: none; fill: none; s
 .session-info strong { color: #fff; }
 .privacy { display: inline-flex; align-items: center; gap: .2rem; }
 
-.map-stage { position: relative; min-height: 0; isolation: isolate; background: var(--surface); }
+.map-stage { --map-left-safe-area: env(safe-area-inset-left, 0px); position: relative; min-height: 0; isolation: isolate; background: var(--surface); }
 #map { position: absolute; inset: 0; background: var(--surface); }
 .leaflet-container { font-family: inherit; }
-.leaflet-top.leaflet-left { margin-left: env(safe-area-inset-left, 0px); }
-.leaflet-bottom.leaflet-left { margin-left: env(safe-area-inset-left, 0px); margin-bottom: var(--inset-bottom); }
+.leaflet-top.leaflet-left { margin-left: var(--map-left-safe-area); }
+.leaflet-bottom.leaflet-left { margin-left: var(--map-left-safe-area); margin-bottom: var(--inset-bottom); }
 .leaflet-control-zoom a { background: var(--raised) !important; color: #fff !important; border-color: var(--outline) !important; }
 .leaflet-control-attribution { border-radius: 0 .35rem 0 0; background: var(--surface) !important; color: #dddde1; font-size: .625rem; }
 .leaflet-control-attribution a { color: var(--mint); text-decoration: underline; }
@@ -79,7 +79,7 @@ svg { display: block; width: 1.125em; height: 1.125em; flex: none; fill: none; s
 .map-stage:has(#map-unavailable:not([hidden])) .leaflet-tile-pane { visibility: hidden; }
 #follow-toggle:disabled { display: none; }
 
-.map-notices { position: absolute; z-index: 900; left: max(3.1rem, calc(env(safe-area-inset-left) + 3.1rem)); right: var(--inset-right); top: .65rem; display: flex; flex-wrap: wrap; align-items: flex-start; gap: .3rem; pointer-events: none; }
+.map-notices { position: absolute; z-index: 900; left: calc(3.1rem + var(--map-left-safe-area)); right: var(--inset-right); top: .65rem; display: flex; flex-wrap: wrap; align-items: flex-start; gap: .3rem; pointer-events: none; }
 .map-notice { margin: 0; background: var(--surface); color: var(--warning); border: 1px solid var(--outline); border-radius: 100em; padding: .35em .7em; font-size: .75rem; font-weight: 600; }
 .stage-message { position: absolute; z-index: 1150; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(22rem, calc(100% - 2rem)); max-height: calc(100% - 1.5rem); overflow: auto; display: grid; gap: .65rem; justify-items: center; text-align: center; padding: 1rem; border: 1px solid var(--outline); border-radius: 1rem; background: var(--surface); box-shadow: 0 .5rem 1.4rem #0007; }
 .stage-message strong { font-size: 1rem; }
@@ -124,7 +124,8 @@ svg { display: block; width: 1.125em; height: 1.125em; flex: none; fill: none; s
 @media (orientation: landscape) and (max-height: 22rem) and (min-width: 35rem) {
   .app-shell { grid-template-rows: auto minmax(12rem, 1fr); }
   .mobile-viewer .app-shell { grid-template: minmax(0, 1fr) / clamp(17rem, 40vw, 18rem) minmax(0, 1fr); height: 100dvh; min-height: 0; }
-  .mobile-viewer .telemetry { min-height: 0; overflow-y: auto; padding-bottom: var(--inset-bottom); }
+  .mobile-viewer .telemetry { min-height: 0; overflow-y: auto; padding-right: .875rem; padding-bottom: var(--inset-bottom); }
+  .mobile-viewer .map-stage { --map-left-safe-area: 0px; }
   .mobile-viewer .stats { grid-template-columns: minmax(0, 1fr); }
   .mobile-viewer .metric-grid { grid-column: 1; grid-row: auto; grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .mobile-viewer .elapsed { justify-content: space-between; }
