@@ -11,6 +11,7 @@ import 'package:web_socket_channel/web_socket_channel.dart';
 const _shareKinds = [shareLiveKind, shareLastKnownKind];
 const _maxSeenEvents = 4096;
 const _maxRelayFrameCharacters = 64 * 1024;
+const _relayRefreshAfterHidden = Duration(seconds: 15);
 
 /// Where the basemap comes from, fixed at compile time.
 ///
@@ -100,7 +101,7 @@ class LiveViewer {
   final _relayMessages = <String, String>{};
   final _frameQueues = <String, ListQueue<String>>{};
   final _frameLimiters = <String, RelayIngressLimiter>{};
-  final _drainingRelays = <String>{};
+  final _drainingRelays = HashSet<WebSocketChannel>.identity();
   final _lineLayers = <LeafletLayer>[];
 
   late final web.HTMLElement _loading = _element('map-loading');
@@ -149,6 +150,7 @@ class LiveViewer {
   int _tileGeneration = 0;
   Completer<String>? _passwordCompleter;
   String? _subscriptionRequest;
+  Duration? _hiddenAt;
 
   bool _tiles = true;
   bool _following = true;
@@ -291,6 +293,36 @@ class LiveViewer {
         if (!event.persisted) _stop();
       }).toJS,
     );
+    web.document.addEventListener(
+      'visibilitychange',
+      ((web.Event _) => _updateVisibility()).toJS,
+    );
+    _updateVisibility();
+  }
+
+  void _updateVisibility() {
+    if (web.document.hidden) {
+      _hiddenAt ??= _startup.elapsed;
+      return;
+    }
+    final hiddenAt = _hiddenAt;
+    _hiddenAt = null;
+    if (hiddenAt == null ||
+        _startup.elapsed - hiddenAt < _relayRefreshAfterHidden ||
+        _stopping ||
+        _trackState.finished) {
+      return;
+    }
+    // Some browsers resume the page while its WebSocket remains open but
+    // stops delivering frames. Replace the transport, not the unlocked share.
+    for (final url in _reconnectBackoffs.keys) {
+      if (_rejectedRelays.contains(url)) continue;
+      _reconnectTimers.remove(url)?.cancel();
+      _reconnectBackoffs[url] = RelayReconnectBackoff();
+      _closeRelay(url);
+      _setRelay(url, false);
+      _connectRelay(url);
+    }
   }
 
   Future<String> _requestPassword() {
@@ -310,7 +342,7 @@ class LiveViewer {
       _channels[url] = channel;
       _subscriptions[url] = channel.stream.listen(
         (dynamic raw) {
-          _enqueueFrame(url, raw.toString());
+          _enqueueFrame(url, channel, raw.toString());
         },
         onError: (Object _) => _relayDisconnected(url, channel),
         onDone: () => _relayDisconnected(url, channel),
@@ -318,14 +350,16 @@ class LiveViewer {
       );
       channel.sink.add(request);
     } on Object {
-      _channels.remove(url);
-      _subscriptions.remove(url);
+      _closeRelay(url);
       _scheduleReconnect(url);
     }
   }
 
+  bool _isCurrentRelay(String url, WebSocketChannel channel) =>
+      !_stopping && identical(_channels[url], channel);
+
   void _relayDisconnected(String url, WebSocketChannel channel) {
-    if (!identical(_channels[url], channel)) return;
+    if (!_isCurrentRelay(url, channel)) return;
     _channels.remove(url);
     _subscriptions.remove(url);
     _clearRelayIngress(url);
@@ -369,8 +403,8 @@ class LiveViewer {
     _drainingRelays.clear();
   }
 
-  void _enqueueFrame(String url, String raw) {
-    if (_stopping || !_channels.containsKey(url)) return;
+  void _enqueueFrame(String url, WebSocketChannel channel, String raw) {
+    if (!_isCurrentRelay(url, channel)) return;
     if (raw.length > _maxRelayFrameCharacters) {
       _rejectRelay(url, 'blocked: relay frame exceeded 64 KiB');
       return;
@@ -387,30 +421,28 @@ class LiveViewer {
       return;
     }
     _frameQueues.putIfAbsent(url, ListQueue<String>.new).add(raw);
-    if (_drainingRelays.add(url)) unawaited(_drainRelay(url));
+    if (_drainingRelays.add(channel)) unawaited(_drainRelay(url, channel));
   }
 
-  Future<void> _drainRelay(String url) async {
+  Future<void> _drainRelay(String url, WebSocketChannel channel) async {
     try {
       final queue = _frameQueues[url];
       final limiter = _frameLimiters[url];
-      while (!_stopping &&
-          _channels.containsKey(url) &&
+      while (_isCurrentRelay(url, channel) &&
           queue != null &&
           queue.isNotEmpty) {
         final raw = queue.removeFirst();
         limiter?.didDequeue();
-        await _onFrame(url, raw);
+        await _onFrame(url, channel, raw);
       }
     } finally {
-      _drainingRelays.remove(url);
+      _drainingRelays.remove(channel);
       final queue = _frameQueues[url];
-      if (!_stopping &&
-          _channels.containsKey(url) &&
+      if (_isCurrentRelay(url, channel) &&
           queue != null &&
           queue.isNotEmpty &&
-          _drainingRelays.add(url)) {
-        unawaited(_drainRelay(url));
+          _drainingRelays.add(channel)) {
+        unawaited(_drainRelay(url, channel));
       }
     }
   }
@@ -418,22 +450,29 @@ class LiveViewer {
   void _clearRelayIngress(String url) {
     _frameQueues.remove(url);
     _frameLimiters.remove(url);
-    _drainingRelays.remove(url);
+  }
+
+  void _closeRelay(String url) {
+    final channel = _channels.remove(url);
+    _clearRelayIngress(url);
+    final subscription = _subscriptions.remove(url);
+    if (subscription != null) unawaited(subscription.cancel());
+    if (channel != null) unawaited(channel.sink.close());
   }
 
   void _rejectRelay(String url, String reason) {
     _relayMessages[url] = reason;
     _rejectedRelays.add(url);
-    _clearRelayIngress(url);
-    final subscription = _subscriptions.remove(url);
-    if (subscription != null) unawaited(subscription.cancel());
-    final channel = _channels.remove(url);
-    if (channel != null) unawaited(channel.sink.close());
+    _closeRelay(url);
     _setRelay(url, false);
     _renderStatus();
   }
 
-  Future<void> _onFrame(String url, String raw) async {
+  Future<void> _onFrame(
+    String url,
+    WebSocketChannel channel,
+    String raw,
+  ) async {
     if (raw.length > _maxRelayFrameCharacters) {
       _log('Relay frame refused: too large');
       return;
@@ -477,12 +516,9 @@ class LiveViewer {
       orElse: () => const <String>[],
     );
     if (dTag.length < 2 || dTag[1] != _keys!.topic) return;
-    if (!_seenEventIds.add(event.id)) return;
-    if (_seenEventIds.length > _maxSeenEvents) {
-      _seenEventIds.remove(_seenEventIds.first);
-    }
+    if (_seenEventIds.contains(event.id)) return;
 
-    final List<ShareUpdate> updates;
+    List<ShareUpdate>? updates;
     try {
       if (event.kind == shareLastKnownKind) {
         updates = (await decryptShareSnapshot(
@@ -500,8 +536,15 @@ class LiveViewer {
         ];
       }
     } on Object {
-      return;
+      // Remember malformed events too, but only on the current connection.
     }
+    // A replacement can occur while decrypting. Let the new subscription
+    // replay that event instead of applying it from the superseded socket.
+    if (!_isCurrentRelay(url, channel) || !_seenEventIds.add(event.id)) return;
+    if (_seenEventIds.length > _maxSeenEvents) {
+      _seenEventIds.remove(_seenEventIds.first);
+    }
+    if (updates == null) return;
 
     try {
       _acceptUpdates(updates);
@@ -553,11 +596,7 @@ class LiveViewer {
         : reason;
     if (permanent) _rejectedRelays.add(url);
 
-    final subscription = _subscriptions.remove(url);
-    if (subscription != null) unawaited(subscription.cancel());
-    final channel = _channels.remove(url);
-    if (channel != null) unawaited(channel.sink.close());
-    _clearRelayIngress(url);
+    _closeRelay(url);
     _setRelay(url, false);
     if (!permanent) _scheduleReconnect(url);
   }
