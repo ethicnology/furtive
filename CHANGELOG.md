@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An ended share keeps its final position.** The final saved update can show the ended state even to someone who opens the link later.
 - **The viewer fits better in landscape.** Controls respect the screen's safe areas without squeezing the map unnecessarily.
 - **Undo remains available after opening the Android notification shade.** Returning to the activity list no longer dismisses the pending Undo.
-- **GPX import keeps tracks with missing or implausible elevation readings.** Excessive track distances are still refused before they can generate too many splits.
-- **Undo restores the renamed activity.** Deleting an activity after renaming it no longer brings back its old name.
+- **GPX imports keep their validated track distance when reopened.** Missing or implausible elevation readings no longer cause a track to be dropped.
+- **Undo restores the saved activity and its statistics.** A renamed recording keeps its name, and a stopped recording does not come back as ongoing.
 - **Live Share keeps working after a binary relay message.** The app and viewer ignore the message, and the viewer cancels oversized map tile downloads.
 - **Continue works after restoring a required permission.** If preferences cannot be read, the permissions screen shows the error and lets you try again.
 - **A recording in progress cannot be deleted.** Stop the recording before deleting the activity.
@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Offline map storage errors are visible.** Failed refreshes, deletions and cache clears no longer go unreported.
 - **Deleting a kept map area asks for confirmation.**
 - **Pausing freezes the shared location.** Live Share keeps the last active fix visible without sending positions recorded during the pause.
+- **GPS fixes received just after resuming can still belong to the pause.** These delayed fixes no longer enter the live share, active statistics or GPX export.
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
