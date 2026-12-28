@@ -342,7 +342,7 @@ class LiveViewer {
       _channels[url] = channel;
       _subscriptions[url] = channel.stream.listen(
         (dynamic raw) {
-          _enqueueFrame(url, channel, raw.toString());
+          if (raw is String) _enqueueFrame(url, channel, raw);
         },
         onError: (Object _) => _relayDisconnected(url, channel),
         onDone: () => _relayDisconnected(url, channel),

@@ -88,6 +88,10 @@ function stubBrowser(events) {
     deliver(index) {
       this.receive(['EVENT', this.subscription, events[index]]);
     }
+    receiveBinary() {
+      const data = new Uint8Array(24 * 1024).fill(255).buffer;
+      this.dispatchEvent(new MessageEvent('message', { data }));
+    }
     receive(message) {
       const data = JSON.stringify(message);
       this.dispatchEvent(new MessageEvent('message', { data }));
@@ -251,6 +255,20 @@ async function open(t, { initialPosition = true } = {}) {
   }
   return { c, evaluate, matches, resize, touch, requested, uri };
 }
+
+test('binary relay frames do not consume the viewer text-frame budget', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { initialPosition: false });
+  await evaluate(`(() => {
+    const socket = fixture.sockets[0];
+    socket.receiveBinary();
+    socket.deliver(0);
+  })()`);
+  await until(() => evaluate(
+    "document.querySelector('#relays').textContent !== '0/1 relays'",
+  ), 'viewer handled a frame');
+  assert.equal(await evaluate("document.querySelector('#relays').textContent"), '1/1 relays');
+  await until(() => matches(0), 'text position follows the ignored binary frame');
+});
 
 async function challengeRelay(evaluate) {
   await evaluate(`fixture.sockets[0].receive(['AUTH', 'fixture-challenge'])`);
