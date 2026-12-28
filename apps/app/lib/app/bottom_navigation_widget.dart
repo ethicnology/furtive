@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:activities/activities.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -24,7 +25,12 @@ import 'package:furtive/l10n/app_localizations.dart';
 import 'package:map_view/map_view.dart';
 
 class BottomNavigationWidget extends StatefulWidget {
-  const BottomNavigationWidget({super.key, this.mapView, this.lockScreen});
+  const BottomNavigationWidget({
+    super.key,
+    this.mapView,
+    this.lockScreen,
+    this.stoppedActivityDetailBuilder,
+  });
 
   final LockScreenNavigation? lockScreen;
 
@@ -33,6 +39,10 @@ class BottomNavigationWidget extends StatefulWidget {
   /// reason: the orchestration this widget performs when a recording ends is
   /// otherwise only reachable by running the application.
   final MapView? mapView;
+
+  /// Lets shell tests supply the detail screen's renderer and settings.
+  final ActivityDetailPage Function(ActivityEntity)?
+  stoppedActivityDetailBuilder;
 
   @override
   State<BottomNavigationWidget> createState() => _BottomNavigationWidgetState();
@@ -79,7 +89,9 @@ class _BottomNavigationWidgetState extends State<BottomNavigationWidget> {
               _leaveMap(() {
                 Navigator.of(context).push(
                   MaterialPageRoute(
-                    builder: (_) => ActivityDetailPage(activity: ceased),
+                    builder: (_) =>
+                        widget.stoppedActivityDetailBuilder?.call(ceased) ??
+                        ActivityDetailPage(activity: ceased),
                   ),
                 );
               }, prompt: false),
