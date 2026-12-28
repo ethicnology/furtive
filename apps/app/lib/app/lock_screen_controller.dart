@@ -6,7 +6,7 @@ import 'package:preferences/preferences.dart';
 import 'package:recording_session/recording_session.dart';
 
 /// Keeps the Android activity off the lock screen unless the user opted in
-/// and a recording is in progress, including while it is paused.
+/// and only the live map is visible during a recording, paused or not.
 class LockScreenController {
   LockScreenController({
     required RecordingSession recording,
@@ -47,11 +47,17 @@ class LockScreenController {
   late final StreamSubscription<PreferencesEntity> _preferencesSubscription;
   bool _isRecording;
   bool _showOnLockScreen = false;
+  bool _mapVisible = false;
   bool? _lastRequested;
   int _requestRevision = 0;
 
+  void setMapVisible(bool visible) {
+    _mapVisible = visible;
+    _apply();
+  }
+
   void _apply() {
-    final enabled = _showOnLockScreen && _isRecording;
+    final enabled = _showOnLockScreen && _isRecording && _mapVisible;
     if (_lastRequested == enabled) return;
     _lastRequested = enabled;
     unawaited(_setVisibility(enabled, ++_requestRevision));

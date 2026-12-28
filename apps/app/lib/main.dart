@@ -8,6 +8,7 @@ import 'package:furtive/app/global.dart';
 import 'package:furtive/app/legacy_preferences.dart';
 import 'package:furtive/app/locale_cubit.dart';
 import 'package:furtive/app/lock_screen_controller.dart';
+import 'package:furtive/app/lock_screen_navigation.dart';
 import 'package:furtive/features/map/bloc/map_bloc.dart';
 import 'package:furtive/features/offline_maps/map_storage.dart';
 import 'package:furtive/features/offline_maps/offline_maps_cubit.dart';
@@ -139,7 +140,7 @@ void main() {
 
       // Watch the persisted preference after the handover, before the UI can
       // start or resume a recording.
-      getIt<LockScreenController>();
+      final lockScreen = LockScreenNavigation(getIt<LockScreenController>());
 
       FlutterError.onError = (FlutterErrorDetails details) {
         logs.severe(
@@ -149,7 +150,7 @@ void main() {
         );
       };
 
-      runApp(const MyApp());
+      runApp(MyApp(lockScreen: lockScreen));
     },
     (error, stack) {
       // logs is assigned partway through startup; if something before that
@@ -165,7 +166,9 @@ void main() {
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, required this.lockScreen});
+
+  final LockScreenNavigation lockScreen;
 
   @override
   Widget build(BuildContext context) {
@@ -190,7 +193,9 @@ class MyApp extends StatelessWidget {
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           locale: locale,
-          home: const StartupGate(),
+          navigatorObservers: [lockScreen],
+          scaffoldMessengerKey: lockScreen.messengerKey,
+          home: StartupGate(lockScreen: lockScreen),
         ),
       ),
     );

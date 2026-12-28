@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The browser viewer can start without a map.** Switch the viewer to “Map off” before the first fix and it still draws the encrypted track as soon as its data arrives.
 
 ### Security
-- **Android only shows Furtive over the lock screen during a recording.** The `showOnLockScreen` preference still applies when the recording is paused, but past routes, exports and settings stay behind the lock screen when idle. If reading the recording status or preference fails, Furtive asks Android to hide it again.
+- **Only the live map can appear over the Android lock screen.** This requires an ongoing recording and the `showOnLockScreen` preference, and still works while paused. Unlock to leave the live map; stopping while locked saves the recording without opening its details.
 - **Custom basemap keys are encoded in style URLs and redacted from style validation errors.**
 - **Live Share and its viewer bound untrusted input and retry delays.** Raw URL fragments and relay rejection messages have size limits; WebSocket connection timeouts and relay reconnect backoffs are bounded.
 - **iOS backups exclude whole directories.** The app marks `Documents` and `Library/Application Support` as excluded at their roots rather than excluding individual files. This covers SQLite databases and their journals and sidecars, logs and offline map areas. Failures to apply the exclusion are logged.

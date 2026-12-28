@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:furtive/app/global.dart';
 import 'package:furtive/app/locale_cubit.dart';
+import 'package:furtive/app/lock_screen_navigation.dart';
 import 'package:furtive/features/permissions/version.dart';
 import 'package:furtive/app/bottom_navigation_widget.dart';
 import 'package:furtive/features/changelog/changelog_entries.dart';
@@ -26,7 +27,9 @@ import 'package:preferences/preferences.dart';
 /// shell. That is routing across four journeys, which is the shell's job and
 /// no feature's.
 class StartupGate extends StatefulWidget {
-  const StartupGate({super.key});
+  const StartupGate({super.key, required this.lockScreen});
+
+  final LockScreenNavigation lockScreen;
 
   @override
   State<StartupGate> createState() => _StartupGateState();
@@ -111,7 +114,7 @@ class _StartupGateState extends State<StartupGate> {
     } else if (!allGranted) {
       destination = PermissionsPage(onContinue: _afterPermissions);
     } else {
-      destination = const BottomNavigationWidget();
+      destination = _home();
     }
 
     await Navigator.of(
@@ -128,9 +131,7 @@ class _StartupGateState extends State<StartupGate> {
   Future<void> _afterPermissions() async {
     final prefs = await _preferences.fetch();
     if (!mounted) return;
-    final destination = prefs.hasCompletedOnboarding
-        ? const BottomNavigationWidget()
-        : _onboarding();
+    final destination = prefs.hasCompletedOnboarding ? _home() : _onboarding();
     await Navigator.of(
       context,
     ).pushReplacement(MaterialPageRoute(builder: (_) => destination));
@@ -143,11 +144,13 @@ class _StartupGateState extends State<StartupGate> {
       permissionsStep: (onReady) =>
           PermissionsStep(onRequiredGrantedChanged: onReady),
       onPreviewLocale: context.read<LocaleCubit>().setLocale,
-      onFinished: () => Navigator.of(context).pushReplacement(
-        MaterialPageRoute(builder: (_) => const BottomNavigationWidget()),
-      ),
+      onFinished: () => Navigator.of(
+        context,
+      ).pushReplacement(MaterialPageRoute(builder: (_) => _home())),
     ),
   );
+
+  Widget _home() => BottomNavigationWidget(lockScreen: widget.lockScreen);
 
   @override
   Widget build(BuildContext context) {
