@@ -49,6 +49,9 @@ jobs:
       - name: Verify
         run: dart run melos run verify
 
+      - name: Verify viewer in Chrome
+        run: node --test apps/viewer/test/viewer_browser_test.cjs
+
       # A golden comparison writes the expected image, what was rendered and
       # their masked difference next to the test. Without them, a CI-only
       # failure is a percentage and nothing to look at, and the one machine

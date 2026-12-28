@@ -1,0 +1,93 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math';
+import 'dart:typed_data';
+
+import 'package:furtive_share/furtive_share.dart';
+import 'package:nostr/nostr.dart';
+
+/// Serves the packaged viewer and makes signed synthetic live events available
+/// to the browser test. The test controls their delivery, not validation.
+Future<void> main(List<String> args) async {
+  final assets = Directory(args.single).absolute;
+  final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+  final origin = 'http://127.0.0.1:${server.port}';
+  server.listen((request) async {
+    final response = request.response;
+    response.headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+    final path = request.uri.path;
+    if (path == '/fixture') {
+      response.headers.contentType = ContentType.json;
+      response.write(jsonEncode(await _fixture(origin)));
+    } else if (path.startsWith('/tiles/')) {
+      response.statusCode = HttpStatus.noContent;
+    } else {
+      final relative = path == '/' ? 'index.html' : path.substring(1);
+      final file = File('${assets.path}/$relative');
+      if (relative.split('/').contains('..') || !await file.exists()) {
+        response.statusCode = HttpStatus.notFound;
+      } else {
+        const types = {
+          'html': 'text/html',
+          'css': 'text/css',
+          'js': 'text/javascript',
+          'ttf': 'font/ttf',
+          'png': 'image/png',
+        };
+        response.headers.set(
+          HttpHeaders.contentTypeHeader,
+          types[relative.split('.').last] ?? 'application/octet-stream',
+        );
+        await response.addStream(file.openRead());
+      }
+    }
+    await response.close();
+  });
+  stdout.writeln(origin);
+}
+
+Future<Map<String, Object>> _fixture(String origin) async {
+  final random = Random.secure();
+  final publisher = Keys.generate();
+  final secret = Uint8List.fromList(
+    List.generate(32, (_) => random.nextInt(256)),
+  );
+  final keys = deriveShareKeys(shareSecret: secret);
+  final link = ShareLink(
+    publisherPublicKey: publisher.public,
+    shareSecret: secret,
+    relays: ['wss://relay.invalid'],
+  );
+  final now = DateTime.now().toUtc();
+  final tags = shareEventTags(
+    topic: keys.topic,
+    expiresAt: now.add(const Duration(minutes: 5)),
+    now: now,
+  );
+  final events = <Object?>[];
+  for (var i = 0; i < 6; i++) {
+    final update = ShareUpdate(
+      position: SharePosition(
+        time: now.subtract(Duration(seconds: 4 - i)),
+        latitude: 51.505950 + i / 10000,
+        longitude: -.165430,
+        status: SharePointStatus.active,
+      ),
+      startedAt: now.subtract(const Duration(minutes: 2)),
+      distanceMeters: 100.0 * (i + 1),
+      elapsed: const Duration(minutes: 2),
+    );
+    final event = Event.from(
+      kind: shareLiveKind,
+      content: await encryptShareUpdate(
+        update: update,
+        publisherSecretKey: publisher.secret,
+        recipientPublicKey: keys.recipientPublicKey,
+      ),
+      secretKey: publisher.secret,
+      tags: tags,
+    );
+    events.add((jsonDecode(event.serialize()) as List).last);
+  }
+  return {'href': link.toUri(origin), 'events': events};
+}

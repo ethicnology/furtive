@@ -102,10 +102,10 @@ fvm exec dart run melos bootstrap
 fvm exec dart run melos run verify
 ```
 
-`verify` is exactly what CI runs: generation, ARB key parity across every
+`verify` is the main CI check: generation, ARB key parity across every
 locale, module boundaries, the dependency graph, formatting, analysis with
 `--fatal-infos`, the share-layer boundary, every member's tests with
-coverage, the coverage floor, the viewer package and basemap regression tests, and both viewer packagings.
+coverage, the coverage floor, the viewer package and basemap regression tests, and both viewer packagings. The same CI job also uses the preinstalled Chrome to exercise the packaged viewer. After building with `viewer:build`, run it locally with `CHROME_BIN=/path/to/chrome node --test apps/viewer/test/viewer_browser_test.cjs` (using the pinned Dart SDK on `PATH`).
 `fvm exec dart run melos run --list` shows the individual scripts; the
 useful ones during development are `generate`, `analyze`, `test`,
 `architecture` and `app`.
