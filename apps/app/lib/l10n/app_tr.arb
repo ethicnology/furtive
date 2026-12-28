@@ -1,4 +1,6 @@
 {
+  "offlineStorageFailed": "Çevrimdışı haritalar güncellenemedi.",
+  "activityDeleteWhileRecording": "Bu etkinliği silmeden önce kaydı durdurun.",
   "importPickerFailed": "GPX dosya seçici açılamadı. Tekrar dene.",
   "mapRecordingProblem": "Kayıt sırasında bir şeyler ters gitti.",
   "mapRecordingStateActive": "Etkinliğin hâlâ kaydediliyor.",

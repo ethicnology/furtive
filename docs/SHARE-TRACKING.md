@@ -39,13 +39,14 @@ right and the code is a bug.
 - **Expiry does not revoke anything.** The observer holds the key; everything
   already received is theirs forever. Expiry means exactly one thing: *the phone
   stops publishing*. NIP-40 `expiration` is sent as hygiene, and relays "MAY
-  persist [expired events] indefinitely" per the NIP itself. Never present it as
-  a security control.
+  persist [expired events] indefinitely" per the NIP itself. In testing, some
+  relays still served events about a minute after expiry. Never present it as a
+  security control.
 - **Revocation is: stop sharing, then issue a new link.** There is no way to
   claw back a key that has been handed out.
-- **The relay learns metadata and may correlate shares.** It sees the publishing
-  device's IP, connection timing, cadence, relay selection, and the fact that
-  *someone* is sharing a live track right now. Reusing the same network session
+- **The relay learns metadata and may correlate shares.** It sees IP addresses,
+  connection timing, publication cadence and the fact that *someone* is
+  sharing a live track right now. Reusing the same network session
   or address can let a relay associate otherwise independent ephemeral keys.
   Only the content is hidden — and, since every update is padded to a constant
   length, the *size* carries nothing either (see below).
@@ -89,8 +90,7 @@ for every observer.
 The relay list travels **in the link** rather than being a viewer default. A
 share published to a self-hosted relay must be readable by someone whose viewer
 has never heard of it, and defaults that drift over time must not silently break
-old links. Measured with two relays: a 123-character fragment, 150 characters of
-URI including the host — comfortably QR-friendly.
+old links.
 
 ### Key derivation
 
@@ -170,15 +170,15 @@ computed, so the viewer cannot subscribe, let alone decrypt.
 
 | | Kind | Stored by relays | Cadence |
 |---|---|---|---|
-| Live positions | `22222` (ephemeral) | no, by design (NIP-01) | one event per 10 s |
-| Recent history | `32222` (addressable) | latest snapshot only, per `(kind, pubkey, d)` | refreshed every 30 s |
+| Live positions | `22222` (ephemeral) | not intended for storage (NIP-01); retention varies | one event per 10 s |
+| Recent history | `32222` (addressable) | latest snapshot, per `(kind, pubkey, d)` | refreshed every 30 s |
 
-Ephemeral events are not retained, so an observer opening the link mid-run would
-otherwise see a blank map until the next fix. The addressable event is what they
-bootstrap from. It contains at most 60 sampled updates — ten minutes at the live
+An observer opening the link mid-run cannot rely on relays replaying ephemeral
+events. The addressable event is what they bootstrap from. It contains at most
+60 sampled updates — ten minutes at the live
 cadence — and is padded to a fixed 12,288-character plaintext envelope so its
-size does not disclose how long the share has been running. It is the one piece
-of the design that deliberately leaves recent route data at rest on a relay,
+size does not disclose how long the share has been running. It deliberately
+leaves recent route data at rest on a relay,
 which is why it carries the same NIP-40 expiration.
 
 Both kinds were checked against the **machine-readable registry**
@@ -224,8 +224,9 @@ it omits it, which a newer viewer reads as "still running". What that rule
 forbids is changing an existing spelling, not adding an optional field.
 
 Totals travel rather than being recomputed: a viewer only ever sees a sampled
-subset of the track — ephemeral events it missed are gone — so summing what it
-received would under-report distance and disagree with the recorder's own screen.
+subset of the track — missed ephemeral events may not be replayed — so summing
+what it received would under-report distance and disagree with the recorder's
+own screen.
 
 There is no sequence number. Relays may deliver out of order, and the observer
 sorts by `t` regardless, since it has to merge the addressable bootstrap event
@@ -343,8 +344,8 @@ nothing and WebGL is not an acceptable prerequisite.
 
 **The one-point bootstrap was rejected.** Measured against a
 publisher that had been running for an hour and had pushed over 1800 positions:
-a viewer opening the link received **2**. That is the ephemeral design working as
-specified — relays do not retain kind 22222 — but the effect is a product defect
+a viewer opening the link received **2**. Replay of ephemeral events is not
+guaranteed, which is a problem
 for a feature whose point is watching someone move. The addressable bootstrap now
 carries the most recent 60 sampled updates, and the threat model says plainly
 that this leaves up to ten minutes of encrypted route data at rest on a relay.
@@ -397,15 +398,39 @@ at the connection level. **Relay failure is the normal case**, so:
   currency. Pay it for the addressable event only; a per-position PoW on battery
   is not worth it.
 
-Two defaults ship in the build configuration. Distributors can replace them with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Identical entries after trimming whitespace are used only once, in first-occurrence order. There is no identity to authenticate with, so NIP-42 is not available to this feature.
+The defaults are `wss://relay.primal.net`, `wss://nostr.hifish.org`, and `wss://nostr.data.haus`, in that order: three independent operators that do not require authentication for sharing. This replaces `nos.lol`, which caps daily writes per IP; each added relay costs about 2.3 MB/hour of upload while sharing and sees both the publisher’s and the viewer’s IP addresses.
+
+Distributors can replace the defaults with the `SHARE_RELAYS` compile-time setting, including a self-hosted relay. Existing links keep their own relay list. Identical entries after trimming whitespace are used only once, in first-occurrence order. The publisher and viewer ignore NIP-42 `AUTH` challenges without authenticating. A challenge does not count as service in the viewer; a permanent refusal is handled only from a rejected `OK` for the publisher or a `CLOSED` subscription for the viewer.
 
 ## Boundaries in the app
 
-- **The publisher listens to `RecordingBloc`, never to the GPS stream.** It wants
-  recorded points — already past the quality gate, already carrying pause and
-  signal-loss status — so pause semantics come for free and the recording path is
-  not modified at all. A dead relay cannot cost a single point of trace, by
-  construction rather than by care.
+- **The publisher listens to the recording session, never to the GPS stream.**
+  It uses points already accepted by the recorder. It does not publish paused
+  fixes, even from a batch delivered after resume. The local recorder and map
+  still use their own data; a failed relay cannot interrupt recording.
+- **Pausing freezes the shared position.** The publisher keeps the last active
+  coordinates, elevation and accuracy. While the process can run, it sends that
+  same position marked `p` with a fresh timestamp every 10 seconds, even without
+  a GPS fix. Snapshots and the final update use the same frozen position. If no
+  active fix is known, nothing is published until an active fix arrives after
+  resume. This does not schedule a system wake-up or request a location fix.
+- **Late fixes are classified by the recorder before storage.** At each resume,
+  it freezes the smallest observed difference between receipt and capture
+  times from fixes that arrived before that instant. Fixes
+  received afterwards cannot change that estimate until a later resume. A
+  positive lag below 30 seconds can be delivery latency, so it is treated as
+  zero. Negative lags and positive lags of 30 seconds or more are applied as
+  measured. A timestamp less than one second past resume after correction
+  still counts as paused. As a result, if the phone is `N` seconds ahead of GPS
+  with `0 < N < 30`, even fresh fixes count as paused until about `N + 1` seconds
+  after resume. The classification window is five minutes when a lag was
+  measured, even when it is treated as zero. With no measurement, including
+  after restoring an active recording, the recorder uses raw timestamps for
+  30 seconds. Missing timestamps, or future timestamps without an estimate,
+  are treated as ambiguous for two seconds.
+  The estimate assumes at least one timely fix and a stable clock before
+  resume; a clock jump can misclassify fixes within the window. A pause fix
+  arriving after the cutoff is not caught by this guard.
 - **The publisher is opt-in and memory-only.** `LiveShareCubit` creates one
   ephemeral session when the user taps the live-share control. Regular points
   are sampled to 10 s, status transitions publish immediately, and snapshots
@@ -419,13 +444,13 @@ Two defaults ship in the build configuration. Distributors can replace them with
   only moves earlier, so a second recording would leave the observer looking at
   the first one's figures forever. Following several recordings would require an
   activity identifier on the wire and a reset path in the viewer.
-- **One share follows exactly one recording, and says when it ends.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. A relay's catch-up cannot overwrite that final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
+- **One share follows exactly one recording.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. Without the final update the viewer cannot tell that the share ended: a live position ages, while a paused share still reads `PAUSED`. A relay's catch-up cannot overwrite the final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
 
   If a recording ends during password derivation, the share is cancelled without creating a link or contacting relays. This also applies if the recording started during derivation. A share only stays armed for a future recording if no recording began or was already running during derivation.
 - **An armed, active, or paused share expires after 12 hours.** The publisher does not wait for a GPS fix to stop, and checks the deadline before reconnecting in case the device slept through it. It does not attempt a final update after expiry.
-- **A production build must set `SHARE_VIEWER_URL`.** Without a canonical HTTPS
-  viewer origin the live-share control is hidden rather than generating a broken
-  or insecure link. HTTP is accepted only for loopback development URLs.
+- **`SHARE_VIEWER_URL` defaults to `https://furtive.ethicnology.com/share/`.**
+  Distributors can override it with the canonical HTTPS base URL of their viewer.
+  HTTP is accepted only for loopback development URLs.
 - **The share code holds no Flutter, drift or geolocator import.** It lives in
   `packages/furtive_share`, consumed by both the app and the Dart Web viewer; a
   CI check additionally enforces the sensor/storage denylist.
@@ -433,8 +458,8 @@ Two defaults ship in the build configuration. Distributors can replace them with
 - **Directions shares only the destination when tapped.** On Android and iOS, the external maps app receives the last known position, not the share link or a referrer; the viewer does not access the observer's location.
 - **Breaking change for self-hosters:** replace raster `.png` endpoints with real `.mvt` tiles and rebuild the viewer. Packaging refuses a `.png` tile URL; changing the filename alone does not convert the data. For a separate tile origin, set `VIEWER_TILE_URL` at build time, use HTTPS, and configure the tile server to send `Access-Control-Allow-Origin` for the viewer's origin (or `*` for public tiles). A third-party basemap must be keyless: anything compiled into a public JS bundle is visible to visitors.
 - **The GitHub Pages deployment uses `https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt`.** Pages cannot proxy tiles. The packager grants only `https://maps.bullbitcoin.com` in addition to the existing `connect-src` sources and does not widen `img-src`. The tile host sees the visitor's IP address, CORS `Origin` and the viewed area inferred from tile coordinates. It receives no `Referer`, link fragment or decrypted positions. No change to the share link or relay protocol is required.
-- **That deployment is for verification, not production, and the gap is wider
-  than the CSP alone.** Measured on `https://furtive.ethicnology.com/share/`
+- **GitHub Pages serves the default public viewer, but cannot set custom
+  response headers.** Measured on `https://furtive.ethicnology.com/share/`
   (2026-08-19), Pages returns `server`, `content-type`, `etag`, `cache-control`,
   `access-control-allow-origin: *` and its cache telemetry — and none of
   `content-security-policy`, `x-frame-options`, `strict-transport-security`,

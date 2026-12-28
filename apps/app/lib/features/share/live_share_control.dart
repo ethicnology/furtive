@@ -55,12 +55,11 @@ class LiveShareControl extends StatelessWidget {
 
   Future<void> _shareLiveLink(
     BuildContext context,
-    LiveShareCubit sharing, {
-    String? password,
-  }) async {
+    LiveShareCubit sharing,
+    Future<String?> Function() getLink,
+  ) async {
     try {
-      final link =
-          sharing.state.link ?? await sharing.start(password: password);
+      final link = await getLink();
       if (link == null || !context.mounted || sharing.state.link != link) {
         return;
       }
@@ -173,10 +172,11 @@ class LiveShareControl extends StatelessWidget {
 
   Future<void> _showLiveShareActions(
     BuildContext context,
-    LiveShareCubit sharing,
-  ) async {
+    LiveShareCubit sharing, {
+    bool showStartDialog = false,
+  }) async {
     final l10n = AppLocalizations.of(context);
-    if (!sharing.state.isActive) {
+    if (showStartDialog || !sharing.state.isActive) {
       var password = '';
       var obscurePassword = true;
       final start = await showDialog<bool>(
@@ -230,14 +230,20 @@ class LiveShareControl extends StatelessWidget {
           ),
         ),
       );
-      if (!context.mounted || start != true) return;
+      if (!context.mounted ||
+          start != true ||
+          sharing.state.isActive ||
+          sharing.state.isStarting) {
+        return;
+      }
       await _shareLiveLink(
         context,
         sharing,
-        password: password.isEmpty ? null : password,
+        () => sharing.start(password: password.isEmpty ? null : password),
       );
       return;
     }
+    final link = sharing.state.link;
     final action = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
@@ -260,7 +266,11 @@ class LiveShareControl extends StatelessWidget {
     );
     if (!context.mounted || action == null) return;
     if (action) {
-      await _shareLiveLink(context, sharing);
+      if (link == null || sharing.state.link != link) {
+        await _showLiveShareActions(context, sharing, showStartDialog: true);
+        return;
+      }
+      await _shareLiveLink(context, sharing, () async => link);
     } else {
       await sharing.stop();
     }

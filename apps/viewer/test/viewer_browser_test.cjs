@@ -20,20 +20,28 @@ function stubBrowser(events) {
   let hidden = false;
   let clockOffset = 0;
   let renewOnEvent;
+  let challenges = 0;
   const sockets = [];
   const retries = new Map();
+  const terminalTimers = new Map();
+  let holdTerminal = false;
   const setTimer = window.setTimeout.bind(window);
   const clearTimer = window.clearTimeout.bind(window);
   let retryClockEnabled = false;
   let nextRetryId = 0;
   window.setTimeout = (callback, delay, ...args) => {
+    if (holdTerminal && delay === 6000) {
+      const id = --nextRetryId;
+      terminalTimers.set(id, () => callback(...args));
+      return id;
+    }
     if (!retryClockEnabled || delay !== 1000) return setTimer(callback, delay, ...args);
     const id = --nextRetryId;
     retries.set(id, () => callback(...args));
     return id;
   };
   window.clearTimeout = id => {
-    if (!retries.delete(id)) clearTimer(id);
+    if (!retries.delete(id) && !terminalTimers.delete(id)) clearTimer(id);
   };
   const monotonic = performance.now.bind(performance);
   performance.now = () => monotonic() + clockOffset;
@@ -46,6 +54,7 @@ function stubBrowser(events) {
   const parse = JSON.parse;
   JSON.parse = function (...args) {
     const result = parse.apply(this, args);
+    if (Array.isArray(result) && result[0] === 'AUTH') challenges++;
     if (renewOnEvent && Array.isArray(result) && result[0] === 'EVENT' &&
         result[2]?.id === renewOnEvent) {
       // This parse occurs after viewer admission and before decrypt completes.
@@ -61,6 +70,7 @@ function stubBrowser(events) {
     readyState = 0;
     protocol = '';
     requests = 0;
+    commands = [];
     constructor() {
       super();
       sockets.push(this);
@@ -71,10 +81,12 @@ function stubBrowser(events) {
       }, 0);
     }
     send(raw) {
-      const [command, subscription] = parse(raw);
+      const [command, subscription, filter] = parse(raw);
+      this.commands.push(command);
       if (command === 'REQ') {
         this.requests++;
         this.subscription = subscription;
+        this.author = filter.authors[0];
       }
     }
     close() {
@@ -82,12 +94,27 @@ function stubBrowser(events) {
       this.dispatchEvent(new CloseEvent('close', { code: 1000, wasClean: true }));
     }
     deliver(index) {
-      const data = JSON.stringify(['EVENT', this.subscription, events[index]]);
+      this.receive(['EVENT', this.subscription, events[index]]);
+    }
+    receiveBinary() {
+      const data = new Uint8Array(24 * 1024).fill(255).buffer;
+      this.dispatchEvent(new MessageEvent('message', { data }));
+    }
+    receive(message) {
+      const data = JSON.stringify(message);
       this.dispatchEvent(new MessageEvent('message', { data }));
     }
   };
   window.fixture = {
-    sockets, visibility, retries, beforeUnload: 0,
+    sockets, visibility, retries, terminalTimers, beforeUnload: 0,
+    holdTerminal() { holdTerminal = true; },
+    finishTerminal() {
+      const callbacks = [...terminalTimers.values()];
+      terminalTimers.clear();
+      callbacks.forEach(callback => callback());
+    },
+    get challenges() { return challenges; },
+    holdRetries() { retryClockEnabled = true; },
     disconnect() {
       retryClockEnabled = true;
       sockets.at(-1).close();
@@ -106,13 +133,13 @@ function stubBrowser(events) {
   addEventListener('beforeunload', () => fixture.beforeUnload++);
 }
 
-function send(method, params = {}, sessionId) {
+function send(method, params = {}, sessionId, timeout = 5000) {
   return new Promise((resolve, reject) => {
     const callId = ++id;
     const timer = setTimeout(() => {
       pending.delete(callId);
       reject(Error(`${method} timed out`));
-    }, 5000);
+    }, timeout);
     pending.set(callId, {
       method,
       resolve: result => { clearTimeout(timer); resolve(result); },
@@ -158,8 +185,9 @@ before(async () => {
       }
     }
   });
-  await send('Browser.getVersion');
-}, { timeout: 15000 });
+  // The first Chrome launch on a fresh CI runner can take well over 5 seconds.
+  await send('Browser.getVersion', {}, undefined, 45000);
+}, { timeout: 60000 });
 
 after(async () => {
   for (const child of [browser, server]) {
@@ -181,8 +209,8 @@ async function until(check, message, timeout = 5000) {
   assert.fail(message);
 }
 
-async function open(t) {
-  const { href, events } = await (await fetch(`${origin}/fixture`)).json();
+async function open(t, { initialPosition = true, backup = false, paused = false } = {}) {
+  const { href, events } = await (await fetch(`${origin}/fixture${backup ? '?backup' : paused ? '?paused' : ''}`)).json();
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
   const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
@@ -236,9 +264,63 @@ async function open(t) {
     return !a.hidden && a.getAttribute('href') === ${JSON.stringify(uri(index))} &&
       [point?.lat.toFixed(6), point?.lng.toFixed(6)].join(',') === ${JSON.stringify(fix(index))};
   })()`);
-  await evaluate('fixture.sockets[0].deliver(0)');
-  await until(() => matches(0), 'initial marker and destination');
+  if (initialPosition) {
+    await evaluate('fixture.sockets[0].deliver(0)');
+    await until(() => matches(0), 'initial marker and destination');
+  }
   return { c, evaluate, matches, resize, touch, requested, uri };
+}
+
+test('binary relay frames do not consume the viewer text-frame budget', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { initialPosition: false });
+  await evaluate(`(() => {
+    const socket = fixture.sockets[0];
+    socket.receiveBinary();
+    socket.deliver(0);
+  })()`);
+  await until(() => evaluate(
+    "document.querySelector('#relays').textContent !== '0/1 relays'",
+  ), 'viewer handled a frame');
+  assert.equal(await evaluate("document.querySelector('#relays').textContent"), '1/1 relays');
+  await until(() => matches(0), 'text position follows the ignored binary frame');
+});
+
+async function challengeRelay(evaluate) {
+  await evaluate(`fixture.sockets[0].receive(['AUTH', 'fixture-challenge'])`);
+  await until(() => evaluate('fixture.challenges === 1'), 'AUTH challenge received');
+  assert.equal(await evaluate("document.querySelector('#relays').textContent"), '0/1 relays');
+  assert.equal(await evaluate('fixture.sockets[0].readyState'), 1);
+  assert.deepEqual(await evaluate('fixture.sockets[0].commands'), ['REQ']);
+}
+
+test('a viewer accepts service after AUTH, without counting the challenge as service', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { initialPosition: false });
+  await challengeRelay(evaluate);
+  await evaluate(`fixture.sockets[0].receive(['EOSE', fixture.sockets[0].subscription])`);
+  await until(() => evaluate("document.querySelector('#relays').textContent === '1/1 relays'"), 'EOSE confirms anonymous service');
+  await evaluate('fixture.sockets[0].deliver(0)');
+  await until(() => matches(0), 'challenged relay delivers a position');
+  assert.deepEqual(await evaluate('fixture.sockets.map(socket => socket.commands)'), [['REQ']]);
+});
+
+for (const reason of ['auth-required', 'restricted']) {
+  test(`a viewer rejects a challenged relay only on a real ${reason} refusal`, { timeout: 15000 }, async t => {
+    const { evaluate } = await open(t, { initialPosition: false });
+    await challengeRelay(evaluate);
+    await evaluate(`(() => {
+      fixture.holdRetries();
+      fixture.sockets[0].receive(['CLOSED', fixture.sockets[0].subscription, ${JSON.stringify(`${reason}: fixture`)}]);
+    })()`);
+    await until(() => evaluate("document.querySelector('#relays').textContent === '0/1 relays · 1 rejected'"), 'CLOSED rejects the relay');
+    await evaluate(`(() => {
+      fixture.visibility(true);
+      fixture.visibility(false, 16000);
+      fixture.fireRetries();
+    })()`);
+    assert.equal(await evaluate('fixture.retries.size'), 0);
+    assert.equal(await evaluate('fixture.sockets[0].readyState'), 3);
+    assert.deepEqual(await evaluate('fixture.sockets.map(socket => socket.commands)'), [['REQ']]);
+  });
 }
 
 test('directions follows the sorted marker, survives geo tap and respects manual pan', { timeout: 20000 }, async t => {
@@ -312,6 +394,49 @@ test('an admitted terminal update survives renewal and prevents a later refresh'
   })()`);
   assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
   assert.ok(await matches(6), 'a later foreground leaves the final destination intact');
+});
+
+test('changing the share fragment clears the track and subscribes to the new share', { timeout: 15000 }, async t => {
+  const { evaluate } = await open(t);
+  const author = await evaluate('fixture.sockets[0].author');
+  const { href } = await (await fetch(`${origin}/fixture`)).json();
+  await evaluate(`window.location.hash = ${JSON.stringify(new URL(href).hash)}; true`);
+  await until(() => evaluate(
+    `Boolean(window.fixture?.sockets[0]?.author && window.fixture.sockets[0].author !== ${JSON.stringify(author)})`,
+  ).catch(() => false), 'the new share has a different subscription');
+  assert.equal(await evaluate("document.querySelector('#directions').hidden"), true);
+});
+
+test('terminal grace admits a late final snapshot, then closes sockets and pending retries', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { backup: true });
+  await until(() => evaluate('fixture.sockets[1]?.requests === 1'), 'backup subscribed');
+  await evaluate(`(() => {
+    fixture.holdTerminal();
+    fixture.disconnect();
+    fixture.sockets[0].deliver(6);
+  })()`);
+  await until(() => matches(6), 'final live event');
+  assert.equal(await evaluate("document.querySelector('#freshness').textContent"), 'ENDED');
+  assert.equal(await evaluate('fixture.sockets[0].readyState'), 1);
+  await evaluate('fixture.sockets[0].deliver(7)');
+  await until(() => evaluate(`Object.values(fixture.map._layers).some(
+    layer => layer instanceof L.Polyline && layer.getLatLngs().length === 3
+  )`), 'late snapshot restores the missing point');
+  assert.equal(await evaluate('fixture.retries.size'), 1, 'backup has a retry in flight');
+  assert.equal(await evaluate('fixture.terminalTimers.size'), 1, 'terminal grace was scheduled');
+  await evaluate('fixture.finishTerminal()');
+  await until(() => evaluate('fixture.sockets[0].readyState === 3'), 'relay closed after grace');
+  assert.equal(await evaluate('fixture.retries.size'), 0, 'pending retry canceled');
+  await evaluate('fixture.fireRetries()');
+  assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
+  assert.ok(await matches(6), 'the final destination remains available');
+});
+
+test('a late viewer sees the frozen position and PAUSED from the snapshot', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { initialPosition: false, paused: true });
+  await evaluate('fixture.sockets[0].deliver(7)');
+  await until(() => matches(0), 'fresh paused heartbeat bootstraps the frozen marker and destination');
+  assert.equal(await evaluate("document.querySelector('#freshness').textContent"), 'PAUSED');
 });
 
 test('foreground does not interrupt retry backoff after disconnection', { timeout: 15000 }, async t => {

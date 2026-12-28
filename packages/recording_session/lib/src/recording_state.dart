@@ -10,6 +10,7 @@ class RecordingState with RecordingStateMappable {
     this.activity,
     this.elapsedTime = Duration.zero,
     this.isPaused = false,
+    this.lastResumedAt,
     this.isStarting = false,
     this.error,
     this.trackingGap,
@@ -24,6 +25,9 @@ class RecordingState with RecordingStateMappable {
   final Duration elapsedTime;
 
   final bool isPaused;
+
+  /// Actual end of the latest pause, not when an observer processes the state.
+  final DateTime? lastResumedAt;
 
   /// True between the Start tap and the activity row existing — the one-shot
   /// GPS fix it waits for can take seconds.

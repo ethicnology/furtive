@@ -17,15 +17,23 @@ import 'package:furtive/features/activities/bloc/activities_event.dart';
 import 'package:furtive/features/activities/bloc/activities_state.dart';
 import 'package:furtive/features/activities/pages/activities_list_page.dart';
 import 'package:furtive/features/activities/pages/activity_detail_page.dart';
+import 'package:furtive/features/activities/import_activity_from_gpx_use_case.dart';
 import 'package:furtive/l10n/app_localizations.dart';
 import 'package:geo/geo.dart';
+import 'package:location/location.dart';
+import 'package:location/testing.dart';
+import 'package:recording_session/recording_session.dart';
 import 'package:ui_kit/ui_kit.dart';
+import 'package:wall_clock/wall_clock.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart'
     show ShareParams, SharePlatform, ShareResult, ShareResultStatus;
 
 import 'support/fakes.dart';
 
 class _PageBloc extends ActivitiesBloc {
+  _PageBloc(this.saved);
+
+  ActivityEntity saved;
   final events = <ActivitiesEvent>[];
   Object? mutationError;
 
@@ -34,17 +42,26 @@ class _PageBloc extends ActivitiesBloc {
   @override
   void add(ActivitiesEvent event) {
     events.add(event);
-    final completion = switch (event) {
-      UpdateActivityName(:final completion) => completion,
-      DeleteActivity(:final completion) => completion,
-      _ => null,
-    };
-    if (completion != null) {
-      if (mutationError != null) {
-        completion.completeError(mutationError!);
-      } else {
-        completion.complete();
-      }
+    final error = mutationError;
+    switch (event) {
+      case UpdateActivityName(:final completion, :final newName):
+        if (error != null) {
+          completion?.completeError(error);
+        } else {
+          saved = saved.copyWith(name: newName);
+          completion?.complete();
+        }
+      case DeleteActivity(:final completion):
+        if (error != null) {
+          completion?.completeError(error);
+        } else {
+          completion?.complete((
+            activity: saved,
+            aggregates: (distanceMeters: 0.0, durationMs: 0),
+          ));
+        }
+      default:
+        break;
     }
   }
 }
@@ -125,7 +142,7 @@ void main() {
     fakeSheet.calls.clear();
     db = inMemoryDatabase();
     LocalDatabase.installSharedForTesting(db);
-    bloc = _PageBloc();
+    bloc = _PageBloc(activity);
   });
   tearDown(() async {
     await bloc.close();
@@ -133,10 +150,14 @@ void main() {
     await db.close();
   });
 
-  Future<void> pump(WidgetTester tester, Widget page) async {
+  Future<void> pump(
+    WidgetTester tester,
+    Widget page, {
+    ActivitiesBloc? using,
+  }) async {
     await tester.pumpWidget(
       BlocProvider<ActivitiesBloc>.value(
-        value: bloc,
+        value: using ?? bloc,
         child: MaterialApp(
           theme: appTheme,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -371,7 +392,22 @@ void main() {
     expect(find.text('Activity deleted successfully'), findsOneWidget);
   });
 
-  testWidgets('deleting offers an undo that puts the activity back', (
+  testWidgets('deleting an ongoing activity tells the user to stop first', (
+    tester,
+  ) async {
+    bloc.mutationError = const OngoingActivityDeleteError();
+    await pump(tester, detail());
+    await menuAction(tester, 'Delete activity');
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ActivityDetailPage), findsOneWidget);
+    expect(
+      find.text('Stop the recording before deleting this activity.'),
+      findsOneWidget,
+    );
+  });
+
+  testWidgets('deleting offers an undo that restores the current name', (
     tester,
   ) async {
     // Pushed from a host page, like the one that proves the delete returns
@@ -392,6 +428,8 @@ void main() {
     );
     await tester.tap(find.text('Open activity'));
     await tester.pumpAndSettle();
+    await rename(tester, 'Lakeside run');
+    expect(find.text('Lakeside run'), findsOneWidget);
     await menuAction(tester, 'Delete activity');
     await tester.tap(find.widgetWithText(TextButton, 'Delete'));
     await tester.pumpAndSettle();
@@ -403,7 +441,110 @@ void main() {
     // have nothing left to look up.
     final restored = bloc.events.whereType<RestoreActivity>().single;
     expect(restored.activity.id, activity.id);
-    expect(restored.activity.name, activity.name);
+    expect(restored.activity.name, 'Lakeside run');
+  });
+
+  testWidgets('Stop, detail, Delete and Undo restore the saved recording', (
+    tester,
+  ) async {
+    final clock = FixedClock(start);
+    final repo = ActivityRepository(
+      local: ActivityLocalDataSource(db: db, clock: clock),
+      clock: clock,
+    );
+    final actualBloc = ActivitiesBloc(
+      activities: repo,
+      importGpx: ImportActivityFromGpxUseCase(activities: repo),
+    );
+    final location = FakeLocationRepository(currentLocation: fixAt(start));
+    final session = RecordingSession(
+      activities: repo,
+      score: ScoreActivityUseCase(activities: repo, clock: clock),
+      ensureBackgroundTracking: EnsureBackgroundTrackingUseCase(
+        location: location,
+      ),
+      clock: clock,
+    );
+    addTearDown(actualBloc.close);
+    addTearDown(location.dispose);
+    addTearDown(session.close);
+    final preStop = (await tester.runAsync(() async {
+      await session.start();
+      await session.score(fixAt(start));
+      clock.advance(const Duration(seconds: 5));
+      await session.score(
+        fixAt(clock.nowUtc(), latitude: 48.852, accuracy: 6, elevation: 105),
+      );
+      final stale = session.state.activity!;
+      await session.stop();
+      return stale;
+    }))!;
+    final id = preStop.id;
+    expect(
+      preStop.stoppedAt,
+      isNull,
+      reason: 'this is the shell’s detail payload',
+    );
+    final saved = (await tester.runAsync(() => repo.fetchSingle(id)))!;
+    final savedSummary = (await tester.runAsync(repo.fetchSummaries))!.single;
+    expect(saved.stoppedAt, isNotNull);
+    var detailActivity = preStop;
+    await pump(
+      tester,
+      Builder(
+        builder: (context) => Scaffold(
+          body: TextButton(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => ActivityDetailPage(
+                  activity: detailActivity,
+                  mapView: _RecordingMapView(),
+                  loadMapStyle: () async => null,
+                  loadMilestoneInterval: () async => 1,
+                ),
+              ),
+            ),
+            child: const Text('Open activity'),
+          ),
+        ),
+      ),
+      using: actualBloc,
+    );
+    await tester.tap(find.text('Open activity'));
+    await tester.pumpAndSettle();
+    await rename(tester, 'Current name');
+    Future<void> delete() async {
+      await menuAction(tester, 'Delete activity');
+      await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+      await tester.pumpAndSettle();
+      expect(find.byType(ActivityDetailPage), findsNothing);
+    }
+
+    await delete();
+    await tester.tap(find.text('Undo'));
+    await tester.pumpAndSettle();
+    final restored = (await tester.runAsync(() => repo.fetchSingle(id)))!;
+    expect(restored.stoppedAt, saved.stoppedAt);
+    expect(restored.name, 'Current name');
+    Object pointData(ActivityPointEntity point) => (
+      point.time,
+      point.status,
+      point.position.latitude,
+      point.position.longitude,
+      point.position.elevation,
+      point.position.accuracy,
+      point.position.verticalAccuracy,
+    );
+    expect(restored.points.map(pointData), saved.points.map(pointData));
+    final summary = (await tester.runAsync(repo.fetchSummaries))!.single;
+    expect(summary.activeDistanceMeters, savedSummary.activeDistanceMeters);
+    expect(summary.activeDuration, savedSummary.activeDuration);
+    expect(await tester.runAsync(repo.fetchOngoing), isNull);
+    detailActivity = restored;
+    await tester.tap(find.text('Open activity'));
+    await tester.pumpAndSettle();
+    await delete();
+    expect(await tester.runAsync(repo.fetchSummaries), isEmpty);
   });
 
   testWidgets(

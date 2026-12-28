@@ -336,6 +336,8 @@ void main() {
     expect(find.text('8.0 MB · 1213 tiles'), findsOneWidget);
     await tester.tap(find.byTooltip('Delete'));
     await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
     expect(cubit.calls, contains('delete:7'));
   });
 
@@ -433,6 +435,15 @@ void main() {
     expect(find.text('50 km'), findsOneWidget);
     await tester.tap(find.byTooltip('Delete'));
     await tester.pumpAndSettle();
+    expect(cubit.calls.where((call) => call.startsWith('delete:')), isEmpty);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(cubit.calls.where((call) => call.startsWith('delete:')), isEmpty);
+    await tester.tap(find.byTooltip('Delete'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Delete'));
+    await tester.pumpAndSettle();
     // Deleting the row removes every region holding it, not just one.
     expect(cubit.calls, contains('delete:1,2'));
   });
@@ -444,6 +455,19 @@ void main() {
     cubit.show(idle.copyWith(failed: true));
     await tester.pumpAndSettle();
     expect(find.text('Download failed'), findsOneWidget);
+    expect(cubit.calls, contains('failureReported'));
+  });
+
+  testWidgets('a storage failure uses a storage-specific message', (
+    tester,
+  ) async {
+    await pump(tester);
+    cubit.show(idle);
+    await tester.pumpAndSettle();
+    cubit.show(idle.copyWith(storageFailed: true));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not update offline maps.'), findsOneWidget);
+    expect(find.text('Download failed'), findsNothing);
     expect(cubit.calls, contains('failureReported'));
   });
 

@@ -1,9 +1,15 @@
 import 'package:activity_profile/activity_profile.dart';
+import 'package:diagnostics/diagnostics.dart';
 import 'package:wall_clock/wall_clock.dart';
 import 'activity_local_data_source.dart';
 import 'activity_summary.dart';
 import 'activity_model.dart';
 import 'activity_entity.dart';
+
+typedef DeletedActivity = ({
+  ActivityEntity activity,
+  ActivityAggregates aggregates,
+});
 
 /// Entity-level access to stored activities.
 ///
@@ -104,5 +110,24 @@ class ActivityRepository {
   Future<void> updateName(String activityId, String newName) =>
       local.updateName(activityId, newName);
 
-  Future<void> delete(String activityId) => local.delete(activityId);
+  Future<DeletedActivity> delete(String activityId) async {
+    final deleted = await local.delete(activityId);
+    return (
+      activity: ActivityModel.toEntity(deleted.activity),
+      aggregates: deleted.aggregates,
+    );
+  }
+
+  Future<void> restore(
+    ActivityEntity activity, {
+    ActivityAggregates? aggregates,
+  }) async {
+    if (activity.stoppedAt == null) {
+      throw const AppError('Only a stopped activity can be restored');
+    }
+    await local.store(
+      ActivityModel.fromEntity(activity),
+      restoredAggregates: aggregates,
+    );
+  }
 }

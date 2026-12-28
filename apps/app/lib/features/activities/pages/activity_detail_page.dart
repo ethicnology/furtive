@@ -548,14 +548,15 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
     );
 
     if (result == true && mounted) {
-      final completion = Completer<void>();
+      final completion = Completer<DeletedActivity>();
       // Read before the page pops: afterwards this element is defunct and
       // the undo action would have nothing to dispatch on.
       final bloc = context.read<ActivitiesBloc>();
-      final deleted = widget.activity;
-      bloc.add(DeleteActivity(activityId: deleted.id, completion: completion));
+      bloc.add(
+        DeleteActivity(activityId: widget.activity.id, completion: completion),
+      );
       try {
-        await completion.future;
+        final deleted = await completion.future;
         if (!mounted) return;
         final messenger = ScaffoldMessenger.of(context);
         final l10n = AppLocalizations.of(context);
@@ -567,19 +568,25 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
           ..showSnackBar(
             SnackBar(
               content: Text(message),
-              // The entity is still in hand here — points and all — and
-              // storing it writes back the same id, so undo restores the row
-              // rather than making a near-copy of it.
+              // Restore the saved row, not a potentially pre-stop page value.
               action: SnackBarAction(
                 label: undo,
-                onPressed: () => bloc.add(RestoreActivity(activity: deleted)),
+                onPressed: () => bloc.add(
+                  RestoreActivity(
+                    activity: deleted.activity,
+                    aggregates: deleted.aggregates,
+                  ),
+                ),
               ),
             ),
           );
       } catch (e) {
         if (!mounted) return;
+        final message = e is OngoingActivityDeleteError
+            ? AppLocalizations.of(context).activityDeleteWhileRecording
+            : e.toString();
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(e.toString()), backgroundColor: kDestructive),
+          SnackBar(content: Text(message), backgroundColor: kDestructive),
         );
       }
     }

@@ -1,4 +1,6 @@
 {
+  "offlineStorageFailed": "Не вдалося оновити офлайн-карти.",
+  "activityDeleteWhileRecording": "Зупиніть запис, перш ніж видаляти цю активність.",
   "importPickerFailed": "Не вдалося відкрити вибір файлу GPX. Спробуй ще раз.",
   "mapRecordingProblem": "Під час запису щось пішло не так.",
   "mapRecordingStateActive": "Твоя активність усе ще записується.",

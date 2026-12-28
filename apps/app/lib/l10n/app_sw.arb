@@ -1,4 +1,6 @@
 {
+  "offlineStorageFailed": "Haikuwezekana kusasisha ramani za nje ya mtandao.",
+  "activityDeleteWhileRecording": "Simamisha kurekodi kabla ya kufuta shughuli hii.",
   "importPickerFailed": "Imeshindwa kufungua kichagua faili za GPX. Jaribu tena.",
   "mapRecordingProblem": "Kuna kitu kimeharibika wakati wa kurekodi.",
   "mapRecordingStateActive": "Shughuli yako bado inarekodiwa.",

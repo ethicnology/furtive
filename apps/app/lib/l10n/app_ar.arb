@@ -1,4 +1,6 @@
 {
+  "offlineStorageFailed": "تعذر تحديث الخرائط بلا اتصال.",
+  "activityDeleteWhileRecording": "أوقف التسجيل قبل حذف هذا النشاط.",
   "importPickerFailed": "تعذّر فتح مُحدِّد ملفات GPX. حاول مرة أخرى.",
   "mapRecordingProblem": "حدث خطأ أثناء التسجيل.",
   "mapRecordingStateActive": "لا يزال نشاطك قيد التسجيل.",

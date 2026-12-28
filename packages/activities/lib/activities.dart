@@ -8,6 +8,7 @@
 library;
 
 export 'src/activity_entity.dart';
+export 'src/activity_local_data_source.dart' show OngoingActivityDeleteError;
 export 'src/activity_repository.dart';
 export 'src/activity_summary.dart';
 export 'src/score_activity_use_case.dart';

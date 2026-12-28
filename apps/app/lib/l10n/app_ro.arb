@@ -1,4 +1,6 @@
 {
+  "offlineStorageFailed": "Hărțile offline nu au putut fi actualizate.",
+  "activityDeleteWhileRecording": "Oprește înregistrarea înainte de a șterge această activitate.",
   "importPickerFailed": "Selectorul de fișiere GPX nu a putut fi deschis. Încearcă din nou.",
   "mapRecordingProblem": "Ceva n-a mers bine în timpul înregistrării.",
   "mapRecordingStateActive": "Activitatea ta se înregistrează în continuare.",

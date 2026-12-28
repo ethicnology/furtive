@@ -228,13 +228,18 @@ class _OfflineMapsPageState extends State<OfflineMapsPage> {
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
     return BlocConsumer<OfflineMapsCubit, OfflineMapsState>(
-      listenWhen: (previous, current) => previous.failed != current.failed,
+      listenWhen: (previous, current) =>
+          (!previous.failed && current.failed) ||
+          (!previous.storageFailed && current.storageFailed),
       listener: (context, state) {
-        if (!state.failed) return;
         _show(
           ScaffoldMessenger.of(context),
           SnackBar(
-            content: Text(l10n.offlineFailed),
+            content: Text(
+              state.storageFailed
+                  ? l10n.offlineStorageFailed
+                  : l10n.offlineFailed,
+            ),
             backgroundColor: AppColors.destructive.background,
           ),
         );
@@ -480,6 +485,48 @@ class _KeptAreas extends StatelessWidget {
 
   final OfflineMapsState state;
 
+  String _areaName(KeptArea area) =>
+      area.name.isEmpty ? '#${area.regionIds.first}' : area.name;
+
+  Future<void> _confirmDelete(
+    BuildContext context,
+    OfflineMapsCubit cubit,
+    KeptArea area,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) {
+        final l10n = AppLocalizations.of(context);
+        return AlertDialog(
+          title: Text(l10n.dlgDeleteTitle),
+          content: Text(_areaName(area)),
+          actionsAlignment: MainAxisAlignment.end,
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context, false),
+              style: TextButton.styleFrom(
+                backgroundColor: AppColors.tertiary.background,
+                foregroundColor: AppColors.tertiary.foreground,
+              ),
+              child: Text(l10n.btnCancel),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(context, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.destructive.background,
+                foregroundColor: AppColors.destructive.foreground,
+              ),
+              child: Text(l10n.btnDelete),
+            ),
+          ],
+        );
+      },
+    );
+    if (confirmed == true && context.mounted) {
+      await cubit.deleteArea(area.regionIds);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final l10n = AppLocalizations.of(context);
@@ -500,9 +547,7 @@ class _KeptAreas extends StatelessWidget {
           for (final area in keptAreas(state.areas))
             ListTile(
               leading: const Icon(Icons.map_outlined),
-              title: Text(
-                area.name.isEmpty ? '#${area.regionIds.first}' : area.name,
-              ),
+              title: Text(_areaName(area)),
               subtitle: _cost(l10n, state.costs[area.key]),
               // The running download's region is listed like any other, and
               // deleting it destroys the download without the renderer
@@ -512,7 +557,7 @@ class _KeptAreas extends StatelessWidget {
                 icon: const Icon(Icons.delete_outline_rounded),
                 onPressed: area.regionIds.any(cubit.isDownloadingInto)
                     ? null
-                    : () => cubit.deleteArea(area.regionIds),
+                    : () => _confirmDelete(context, cubit, area),
               ),
             ),
         ],

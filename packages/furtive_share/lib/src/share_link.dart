@@ -4,7 +4,8 @@ import 'dart:typed_data';
 import 'share_wire.dart';
 
 /// Relays used when a distributor does not provide `SHARE_RELAYS`.
-const defaultShareRelayConfig = 'wss://nos.lol,wss://relay.primal.net';
+const defaultShareRelayConfig =
+    'wss://relay.primal.net,wss://nostr.hifish.org,wss://nostr.data.haus';
 
 /// Viewer origin used when a distributor does not provide `SHARE_VIEWER_URL`.
 ///

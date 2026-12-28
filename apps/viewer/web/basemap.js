@@ -2,6 +2,34 @@
 // headroom, but do not hand an unbounded payload to the renderer.
 const maxTileBytes = 8 * 1024 * 1024;
 
+async function readTileBody(body, abort) {
+  if (!body) return new ArrayBuffer(0);
+  const reader = body.getReader();
+  const chunks = [];
+  let size = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxTileBytes) {
+        abort();
+        throw new Error('MVT tile is too large');
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
 /* Keep the pinned renderer's MVT decoder. Check the protobuf envelope first:
  * its decoder can silently ignore an invalid tile or a truncated empty layer. */
 function checkTile(data) {
@@ -87,8 +115,7 @@ window.createViewerBasemap = function (map, url, onUnavailable) {
           abort();
           throw new Error('MVT tile is too large');
         }
-        const data = await response.arrayBuffer();
-        if (data.byteLength > maxTileBytes) throw new Error('MVT tile is too large');
+        const data = await readTileBody(response.body, abort);
         if (data.byteLength === 0) return { data }; // Includes HTTP 204.
         const type = response.headers.get('Content-Type')?.toLowerCase() ?? '';
         if (type.startsWith('image/') || type.includes('html')) {

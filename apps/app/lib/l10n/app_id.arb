@@ -1,4 +1,6 @@
 {
+  "offlineStorageFailed": "Peta offline tidak dapat diperbarui.",
+  "activityDeleteWhileRecording": "Hentikan perekaman sebelum menghapus aktivitas ini.",
   "importPickerFailed": "Tidak bisa membuka pemilih berkas GPX. Coba lagi.",
   "mapRecordingProblem": "Ada yang tidak beres saat merekam.",
   "mapRecordingStateActive": "Aktivitasmu masih direkam.",

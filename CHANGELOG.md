@@ -5,23 +5,39 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.0] - 2026-12-26
+## [1.5.0] - 2026-12-28
 
 ### Added
 - **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Default builds no longer require a `PROTOMAPS_KEY`.
 - **Directions in the live-share viewer.** On Android and iOS, open the last known position in an external maps app.
 
 ### Changed
-- **Older keyless builds were tileless; this one isn't by default.** With `mapTilesEnabled` on by default, the app requests the areas of the map you view from `maps.bullbitcoin.com`. Switch off “Map tiles” in Settings → Preferences to make zero tile requests.
+- **Map tiles are on by default.** The app requests the areas you view from `maps.bullbitcoin.com`. Switch off “Map tiles” in Settings → Preferences to switch immediately to a blank map with no tile requests.
 - **Download offline areas again** if they were saved under 1.4's Protomaps style URL. Those downloads are tied to the old style, not the new basemap.
 - Distributors can still set `PROTOMAPS_URL` to a custom style URL, with `PROTOMAPS_KEY` if needed, or set `PROTOMAPS_URL=none` for a tileless build.
 - **The live-share web viewer now uses vector maps.** The public viewer draws Protomaps tiles from `maps.bullbitcoin.com`; the track still works with the map off or unavailable. Self-hosters must replace raster tile URLs with Protomaps-compatible `.mvt` tiles.
+- **New live shares use three independent relays by default.** The app uses `relay.primal.net`, `nostr.hifish.org`, and `nostr.data.haus`; `nos.lol` was dropped because it limits daily writes per IP. Existing links keep their original relays.
 
 ### Fixed
-- **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
+- **Live Share keeps using relays that offer optional authentication.** The app and viewer no longer mistake a NIP-42 challenge for a refusal.
+- **Live positions stay publishable at full sensor precision.** The app rounds values only for sharing and omits unusable altitude or accuracy readings without losing the position.
+- **The viewer catches up after a long absence.** Returning to the tab refreshes live updates without interrupting a relay's retry delay.
+- **An ended share keeps its final position when the last update reaches a relay.** Someone opening the link later can still see where the share ended.
+- **The viewer fits better in landscape.** Controls respect the screen's safe areas without squeezing the map unnecessarily.
+- **Undo remains available after opening the Android notification shade.** Returning to the activity list no longer dismisses the pending Undo.
+- **GPX imports keep their track distance when reopened.** Tracks with missing or implausible elevation readings can still be imported.
+- **Undo restores the saved activity and its statistics.** A renamed recording keeps its name, and a stopped recording does not come back as ongoing.
+- **Live Share keeps working after a binary relay message.** The app and viewer ignore the message, and the viewer cancels oversized map tile downloads.
+- **Continue works after restoring a required permission.** If preferences cannot be read, the permissions screen shows the error and lets you try again.
+- **A recording in progress cannot be deleted.** Stop the recording before deleting the activity.
+- **Re-sharing an expired or replaced link no longer sends a link silently.** The app returns to the share dialog, where starting a new share is an explicit choice.
+- **Switching share links in the same tab loads the new track.** Finished shares stop listening to relays after allowing the final snapshot to arrive.
+- **Offline map storage errors are visible.** Failed refreshes, deletions and cache clears no longer go unreported.
+- **Deleting a kept map area asks for confirmation.**
+- **Pausing freezes the shared location.** Live Share shows the last active position instead of positions recorded during the pause. The recorder also checks fixes delivered after resume to keep late pause fixes out of the share, active statistics and GPX export.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
-- **The browser viewer can start without a map.** Switch the viewer to “Map off” before the first fix and it still draws the encrypted track as soon as its data arrives.
+- **The browser viewer can start without a map.** Switch the viewer to “Map off” before the first fix and it still draws the track as soon as its data arrives.
 
 ### Security
 - **Only the live map can appear over the Android lock screen.** This requires an ongoing recording and the `showOnLockScreen` preference, and still works while paused. Unlock to leave the live map; stopping while locked saves the recording without opening its details.

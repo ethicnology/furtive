@@ -30,19 +30,16 @@ jobs:
           swap-storage: false
 
       - name: Read Flutter version from .fvmrc
-        if: inputs.mode == 'release'
         id: fvmrc
         run: echo "version=$(jq -r .flutter .fvmrc)" >> "$GITHUB_OUTPUT"
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        if: inputs.mode == 'release'
         with:
           flutter-version: ${{ steps.fvmrc.outputs.version }}
           channel: stable
           cache: true
 
-      - name: Resolve configuration validator dependencies
-        if: inputs.mode == 'release'
+      - name: Resolve workspace dependencies
         run: dart pub get --enforce-lockfile
 
       - name: Validate live-share release configuration

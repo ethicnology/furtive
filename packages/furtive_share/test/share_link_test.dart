@@ -20,6 +20,20 @@ void main() {
   );
 
   group('round trip', () {
+    test('the default relay list fits in a share link in configured order', () {
+      final relays = defaultShareRelayConfig.split(',');
+      final uri = link(relays: relays).toUri(defaultShareViewerUrl);
+      final fragment = Uri.parse(uri).fragment;
+
+      expect(relays.length, lessThanOrEqualTo(ShareLink.maxRelays));
+      expect(fragment.length, lessThanOrEqualTo(ShareLink.maxFragmentLength));
+      expect(ShareLink.parse(uri).relays, [
+        'wss://relay.primal.net',
+        'wss://nostr.hifish.org',
+        'wss://nostr.data.haus',
+      ]);
+    });
+
     test('everything survives the fragment', () {
       final parsed = ShareLink.parse(
         link(

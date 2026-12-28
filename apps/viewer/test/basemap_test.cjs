@@ -33,7 +33,7 @@ function setup() {
       return nextTimer;
     },
     clearTimeout: id => timers.delete(id),
-    fetch: () => new Promise(resolve => requests.push(resolve)),
+    fetch: (_, { signal }) => new Promise(resolve => requests.push({ resolve, signal })),
   });
   for (const file of ['vendor/protomaps-leaflet.js', 'basemap.js']) {
     vm.runInContext(fs.readFileSync(path.join(web, file), 'utf8'), context);
@@ -45,13 +45,33 @@ function setup() {
   return {
     context, map,
     pan: to => { x = to; map.emit('moveend'); },
-    respond: ({ status = 200, type = 'application/x-protobuf', body = good, length, onRead = () => {} } = {}) => {
-      requests.shift()({
+    respond: ({ status = 200, type = 'application/x-protobuf', body = good, length,
+      chunks = [body], onRead = () => {}, onAbort = () => {} } = {}) => {
+      const { resolve, signal } = requests.shift();
+      signal.addEventListener('abort', onAbort, { once: true });
+      let index = 0;
+      resolve({
         ok: status >= 200 && status < 300, status,
         headers: new Headers({ 'content-type': type, ...(length === undefined ? {} : { 'content-length': length }) }),
+        body: status === 204 ? null : {
+          getReader: () => ({
+            read: async () => {
+              if (index >= chunks.length) return { done: true };
+              onRead();
+              return { done: false, value: Uint8Array.from(chunks[index++]) };
+            },
+            releaseLock() {},
+          }),
+        },
         arrayBuffer: async () => {
-          onRead();
-          return Uint8Array.from(body).buffer;
+          const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0));
+          let offset = 0;
+          for (const chunk of chunks) {
+            onRead();
+            bytes.set(chunk, offset);
+            offset += chunk.length;
+          }
+          return bytes.buffer;
         },
       });
     },
@@ -144,6 +164,22 @@ test('checks the declared size before reading and the decoded size before parsin
   const decoded = env.request();
   env.respond({ body: new Uint8Array(8 * 1024 * 1024 + 1) });
   await assert.rejects(decoded, { name: 'AbortError' });
+});
+
+test('aborts a tile at the decoded size limit instead of reading the rest', async () => {
+  const env = connect();
+  const ready = env.request();
+  let reads = 0;
+  let aborted = false;
+  env.respond({
+    length: 1024, // A small encoded body can decode to many more bytes.
+    chunks: [new Uint8Array(8 * 1024 * 1024), [0], [0]],
+    onRead: () => reads++,
+    onAbort: () => { aborted = true; },
+  });
+  await assert.rejects(ready, { name: 'AbortError' });
+  assert.equal(reads, 2);
+  assert.equal(aborted, true);
 });
 
 test('hides a failed buffered tile while panned away, then retries on return', async () => {

@@ -33,7 +33,7 @@ Individual MVT responses are limited to 8 MiB, checked against `Content-Length` 
 
 The HTML sends `no-referrer`, and tile fetches enforce it too. The tile host still sees the visitor's IP address and viewed tile coordinates; for cross-origin requests it also receives the viewer's CORS `Origin`. It never receives the link fragment or the decrypted positions. Never move the key material in the fragment to a query parameter or send it in logs or telemetry.
 
-The production server must send a CSP with the same directives plus `frame-ancestors 'none'`, as well as `Permissions-Policy` and HSTS. `frame-ancestors` is ignored in a meta element.
+On a self-hosted server, send a CSP with the same directives plus `frame-ancestors 'none'`, as well as `Permissions-Policy` and HSTS. `frame-ancestors` is ignored in a meta element.
 
 The current Pages deployment sends none of them — measured, not assumed, in
 `docs/SHARE-TRACKING.md`. Enforcing HTTPS there yields the redirect but no HSTS
@@ -42,9 +42,8 @@ header, and no `x-frame-options` fallback covers the missing `frame-ancestors`.
 ## GitHub Pages deployment
 
 `.github/workflows/deploy-viewer.yml` publishes the viewer to
-`https://furtive.ethicnology.com/share/`, and the presentation page at the root
-of that domain. It exists to check a real link end to end — fragment parsing,
-key derivation, relay connection, decryption, drawing — against a real browser.
+`https://furtive.ethicnology.com/share/`, the default public viewer, and the
+presentation page at the root of that domain.
 
 The dedicated domain is the point of indirection the links need: the viewer
 origin is compiled into the app, so hosting can later move from Pages to a host
@@ -63,12 +62,12 @@ package, the site root, the packager or the font assets, and can be dispatched m
 `workflow_dispatch` entry only works from the default branch, which is also why
 the paths filter is safe here: forcing a redeployment is a click, not a commit.
 
-It is not a production deployment, and it does not satisfy the contract above:
+The default public deployment has two hosting limitations:
 
 - Pages cannot proxy tiles, so that build uses the public, keyless endpoint `https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt`. Its only extra CSP source is `https://maps.bullbitcoin.com` in `connect-src`. The observer can turn off the map without affecting the encrypted route.
-- Pages sends no custom headers, so `frame-ancestors`, `Permissions-Policy` and
-  a header-delivered CSP are unavailable; the `meta` CSP in `index.html` is all
-  there is, and `frame-ancestors` does not work from a `meta` element.
+- GitHub Pages does not let this deployment set custom response headers. The
+  `meta` CSP still applies, but cannot enforce `frame-ancestors`; the deployment
+  also cannot set `Permissions-Policy` or HSTS.
 
 Three things are set outside this repository:
 
@@ -77,6 +76,6 @@ Three things are set outside this repository:
 2. The `github-pages` environment restricts deployments by branch, and the
    default branch has to be among them under Settings → Environments →
    `github-pages`, or the run is refused.
-3. The app only produces links once built with the matching viewer origin:
-   `SHARE_VIEWER_URL=https://furtive.ethicnology.com/share/ fvm exec dart run melos run apk`, which
-   the release workflow reads from the `SHARE_VIEWER_URL` repository variable.
+3. The app defaults to `https://furtive.ethicnology.com/share/`. For a different
+   viewer, set `SHARE_VIEWER_URL` when building the app; the release workflow
+   can read that override from the repository variable of the same name.

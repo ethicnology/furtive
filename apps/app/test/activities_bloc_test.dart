@@ -93,15 +93,12 @@ void main() {
     },
     build: buildBloc,
     act: (bloc) async {
-      // A fresh repository over the same in-memory database: the page
-      // that deletes is the one still holding the entity.
-      final gone = await repository().fetchSingle('undo-me');
-      final deleted = Completer<void>();
+      final deleted = Completer<DeletedActivity>();
       bloc.add(DeleteActivity(activityId: 'undo-me', completion: deleted));
-      await deleted.future;
-      // Undo hands back the entity the page was still holding, not an id:
-      // once the rows are gone there is nothing left to look one up from.
-      bloc.add(RestoreActivity(activity: gone));
+      final gone = await deleted.future;
+      bloc.add(
+        RestoreActivity(activity: gone.activity, aggregates: gone.aggregates),
+      );
     },
     wait: const Duration(milliseconds: 50),
     verify: (bloc) async {
@@ -114,6 +111,81 @@ void main() {
       expect(back.points.first.position.latitude, closeTo(45.21, 1e-9));
     },
   );
+
+  test(
+    'restore rejects an ongoing entity instead of creating an orphan',
+    () async {
+      final bloc = buildBloc();
+      addTearDown(bloc.close);
+      final completion = Completer<void>();
+      final refused = expectLater(completion.future, throwsA(isA<AppError>()));
+      bloc.add(
+        RestoreActivity(
+          activity: ActivityEntity(
+            id: 'malformed-undo',
+            name: 'Unfinished',
+            description: '',
+            createdAt: start,
+            startedAt: start,
+            stoppedAt: null,
+          ),
+          completion: completion,
+        ),
+      );
+      await refused;
+      expect(await repository().fetchSummaries(), isEmpty);
+    },
+  );
+
+  test('delete and restore preserve the stored subsecond aggregate', () async {
+    final repo = repository();
+    final end = start.add(const Duration(milliseconds: 900));
+    await repo.store(
+      ActivityEntity(
+        id: 'fractional',
+        name: 'Imported',
+        description: '',
+        createdAt: start,
+        startedAt: start,
+        stoppedAt: end,
+        points: [
+          ActivityPointEntity(
+            position: PositionEntity(latitude: 45, longitude: 2, elevation: 5),
+            time: start,
+            status: ActivityPointStatusEntity.active,
+          ),
+          ActivityPointEntity(
+            position: PositionEntity(
+              latitude: 45.01,
+              longitude: 2,
+              elevation: 7,
+            ),
+            time: end,
+            status: ActivityPointStatusEntity.active,
+          ),
+        ],
+      ),
+    );
+    final before = (await repo.fetchSummaries()).single;
+    expect(before.activeDuration, const Duration(milliseconds: 900));
+    final bloc = buildBloc();
+    addTearDown(bloc.close);
+    final deleted = Completer<DeletedActivity>();
+    bloc.add(DeleteActivity(activityId: 'fractional', completion: deleted));
+    final snapshot = await deleted.future;
+    final restored = Completer<void>();
+    bloc.add(
+      RestoreActivity(
+        activity: snapshot.activity,
+        aggregates: snapshot.aggregates,
+        completion: restored,
+      ),
+    );
+    await restored.future;
+    final after = (await repo.fetchSummaries()).single;
+    expect(after.activeDuration, before.activeDuration);
+    expect(after.activeDistanceMeters, before.activeDistanceMeters);
+  });
 
   blocTest<ActivitiesBloc, ActivitiesState>(
     'fetch loads the list and clears the loading flag',
