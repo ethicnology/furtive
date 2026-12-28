@@ -718,6 +718,36 @@ void main() {
     expect(relay.closed, isTrue);
   });
 
+  test(
+    'the terminal snapshot replaces a snapshot sent in the same second',
+    () async {
+      await startRecording();
+      final firstSnapshot = Completer<void>();
+      relay = _FakeRelay(
+        onSend: (_) {
+          if (relay.sent.length == 2) firstSnapshot.complete();
+        },
+      );
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      final connected = cubit.stream.firstWhere(
+        (state) => state.connectedRelays == 1,
+      );
+      await cubit.start();
+      await connected;
+      await recording.score(fixAt(startedAt));
+      await firstSnapshot.future.timeout(const Duration(seconds: 2));
+      await cubit.stop();
+
+      final snapshots = relay.sent
+          .map(Event.deserialize)
+          .where((event) => event.kind == shareLastKnownKind)
+          .toList();
+      final second = startedAt.millisecondsSinceEpoch ~/ 1000;
+      expect(snapshots.map((event) => event.createdAt), [second, second + 1]);
+    },
+  );
+
   test('publishes pause and resume without waiting for another fix', () async {
     await startRecording();
     final cubit = buildCubit();
