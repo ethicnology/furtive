@@ -330,7 +330,11 @@ class LiveViewer {
   }
 
   void _connectRelay(String url) {
-    if (_stopping || _channels.containsKey(url)) return;
+    if (_stopping ||
+        _rejectedRelays.contains(url) ||
+        _channels.containsKey(url)) {
+      return;
+    }
     final request = _subscriptionRequest;
     if (request == null) return;
     try {
@@ -440,6 +444,7 @@ class LiveViewer {
   void _rejectRelay(String url, String reason) {
     _relayMessages[url] = reason;
     _rejectedRelays.add(url);
+    _reconnectTimers.remove(url)?.cancel();
     _relayIngress.remove(url)?.discard();
     _closeRelay(url);
     _setRelay(url, false);
