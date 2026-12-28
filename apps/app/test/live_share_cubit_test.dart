@@ -227,76 +227,247 @@ void main() {
     },
   );
 
+  Future<void> assertPausedFixesNotPublished(
+    String link,
+    ActivityEntity saved,
+    List<double> activeLatitudes,
+  ) async {
+    final packets = await decryptEveryEvent(link, [relay]);
+    expect(packets.map((p) => p.kind).toSet(), {
+      shareLiveKind,
+      shareLastKnownKind,
+    });
+    expect(packets[packets.length - 2].updates.single.finished, isTrue);
+    expect(packets.last.updates.last.finished, isTrue);
+    expect(
+      packets.expand((p) => p.updates).map((u) => u.position.latitude),
+      everyElement(isIn(activeLatitudes)),
+    );
+    final gpx = ExportActivityToGpxUseCase(
+      activities: repository,
+    ).generateGpx(saved);
+    expect(
+      RegExp(
+        r'<trkpt lat="([^"]+)"',
+      ).allMatches(gpx).map((match) => double.parse(match.group(1)!)),
+      activeLatitudes,
+    );
+  }
+
+  for (final batch in [false, true]) {
+    test(
+      'frozen pre-resume lag excludes long-delayed pause fixes (${batch ? 'batched' : 'single'})',
+      () async {
+        await startRecording();
+        final id = recording.state.activity!.id;
+        DateTime at(int seconds) => startedAt.add(Duration(seconds: seconds));
+        Future<void> score(int receipt, int capture, double latitude) {
+          clock.set(at(receipt));
+          return recording.score(fixAt(at(capture), latitude: latitude));
+        }
+
+        // The second sample (received during the pause) improves the baseline
+        // from 4 s to 0. Equal 300 s lag after resume must not change it.
+        await score(5, 1, 45);
+        await score(10, 6, 45.001);
+        await recording.pause();
+        await score(11, 11, 59);
+        clock.set(at(20));
+        final cubit = buildCubit();
+        addTearDown(cubit.close);
+        final link = (await cubit.start())!;
+        await recording.pause();
+        if (batch) {
+          await Future.wait([score(50, 12, 60), score(51, 13, 61)]);
+        } else {
+          await score(50, 12, 60);
+          await score(51, 13, 61);
+        }
+        await score(54, 54, 45.002);
+        await score(59, 59, 45.003);
+        await score(260, 14, 62); // Four minutes after resume.
+        if (batch) {
+          await Future.wait([score(312, 12, 63), score(313, 13, 64)]);
+        } else {
+          await score(312, 12, 63);
+          await score(313, 13, 64);
+        }
+        // The first second after a resume is ambiguous on the private side.
+        await score(314, 20, 65);
+        await cubit.stop();
+        await recording.stop();
+
+        final saved = await repository.fetchSingle(id);
+        await assertPausedFixesNotPublished(link, saved, [
+          45,
+          45.001,
+          45.002,
+          45.003,
+        ]);
+        final private = saved.points.where((p) => p.position.latitude >= 59);
+        expect(private.map((p) => p.position.latitude), [
+          59,
+          60,
+          61,
+          62,
+          63,
+          64,
+          65,
+        ]);
+        expect(
+          private.map((p) => p.status),
+          everyElement(ActivityPointStatusEntity.paused),
+        );
+        expect(saved.activeDistanceMeters, closeTo(222.4, 1));
+        expect(saved.activeDuration, const Duration(seconds: 10));
+      },
+    );
+  }
+
+  for (final offset in [
+    const Duration(minutes: 5),
+    const Duration(minutes: -5),
+  ]) {
+    test(
+      'real fixes resume promptly with a constant ${offset.inMinutes} min phone skew',
+      () async {
+        await startRecording();
+        final id = recording.state.activity!.id;
+        Future<void> score(double latitude) => recording.score(
+          fixAt(clock.nowUtc().subtract(offset), latitude: latitude),
+        );
+        await score(45);
+        final cubit = buildCubit();
+        addTearDown(cubit.close);
+        final link = (await cubit.start())!;
+        clock.advance(const Duration(seconds: 10));
+        await recording.pause();
+        clock.advance(const Duration(seconds: 10));
+        await recording.pause();
+        final resumedAt = clock.nowUtc();
+        clock.advance(const Duration(milliseconds: 1500));
+        final firstActiveAt = clock.nowUtc();
+        await score(45.001);
+        // With a 300 s baseline these are the same observations as the delayed
+        // pair in the zero-baseline test, but are genuine fresh fixes.
+        clock.set(resumedAt.add(const Duration(seconds: 292)));
+        await score(45.002);
+        clock.advance(const Duration(seconds: 1));
+        await score(45.003);
+        await cubit.stop();
+        final events = await decryptLiveUpdates(link);
+        final first = events.firstWhere((u) => u.position.latitude == 45.001);
+        expect(first.position.status, SharePointStatus.active);
+        expect(first.position.time, firstActiveAt);
+        final saved = await repository.fetchSingle(id);
+        // The long interval inserts two synthetic signal-loss markers; the
+        // four delivered fixes themselves must all still be active.
+        expect(saved.points.map((p) => p.status), [
+          ActivityPointStatusEntity.active,
+          ActivityPointStatusEntity.active,
+          ActivityPointStatusEntity.signalLost,
+          ActivityPointStatusEntity.signalLost,
+          ActivityPointStatusEntity.active,
+          ActivityPointStatusEntity.active,
+        ]);
+      },
+    );
+  }
+
   test(
-    'real skewed GPS fixes can publish at the end of the resume window',
+    'active restoration excludes pre-restoration fixes for thirty seconds',
     () async {
       await startRecording();
       final id = recording.state.activity!.id;
-      await recording.score(
-        fixAt(startedAt.subtract(const Duration(minutes: 5))),
+      DateTime at(int seconds) => startedAt.add(Duration(seconds: seconds));
+      Future<void> score(int receipt, int capture, double latitude) {
+        clock.set(at(receipt));
+        return recording.score(fixAt(at(capture), latitude: latitude));
+      }
+
+      await score(1, 1, 45);
+      await score(6, 6, 45.001);
+      await recording.close();
+      recording = RecordingSession(
+        activities: repository,
+        score: ScoreActivityUseCase(activities: repository, clock: clock),
+        ensureBackgroundTracking: EnsureBackgroundTrackingUseCase(
+          location: location,
+        ),
+        clock: clock,
       );
+      clock.set(at(100));
+      await recording.resumeOngoing();
+      expect(recording.state.isPaused, isFalse);
       final cubit = buildCubit();
       addTearDown(cubit.close);
       final link = (await cubit.start())!;
+      await score(101, 98, 60);
+      await score(102, 102, 45.002);
+      await score(107, 107, 45.003);
+      await score(129, 99, 61);
+      await cubit.stop();
+      await recording.stop();
+
+      final saved = await repository.fetchSingle(id);
+      await assertPausedFixesNotPublished(link, saved, [
+        45,
+        45.001,
+        45.002,
+        45.003,
+      ]);
+      expect(recording.state.isRecording, isFalse);
+      expect(
+        saved.points
+            .where((p) => p.position.latitude >= 60)
+            .map((p) => p.status),
+        [ActivityPointStatusEntity.paused, ActivityPointStatusEntity.paused],
+      );
+      expect(saved.activeDistanceMeters, closeTo(222.4, 1));
+      expect(saved.activeDuration, const Duration(seconds: 10));
+    },
+  );
+
+  test(
+    'a clock jump during a real pause cannot suppress active fixes beyond five minutes',
+    () async {
+      await startRecording();
+      final id = recording.state.activity!.id;
+      await recording.score(fixAt(startedAt));
       clock.advance(const Duration(seconds: 10));
       await recording.pause();
-      clock.advance(const Duration(seconds: 10));
+      clock.advance(const Duration(minutes: 5));
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      final link = (await cubit.start())!;
       await recording.pause();
       final resumedAt = clock.nowUtc();
-
-      clock.advance(const Duration(seconds: 29));
-      await recording.score(
-        fixAt(
-          clock.nowUtc().subtract(const Duration(minutes: 5)),
-          latitude: 60,
-        ),
-      );
-      clock.advance(const Duration(seconds: 1));
-      await recording.score(
-        fixAt(
-          clock.nowUtc().subtract(const Duration(minutes: 5)),
-          latitude: 48.86,
-        ),
-      );
-      final firstActiveAt = clock.nowUtc();
-      // Still works when the skewed GPS time finally crosses the resume time.
-      for (var seconds = 40; seconds <= 310; seconds += 10) {
+      for (final (seconds, latitude) in [
+        (31, 60.0),
+        (299, 61.0),
+        (300, 48.86),
+      ]) {
         clock.set(resumedAt.add(Duration(seconds: seconds)));
         await recording.score(
           fixAt(
             clock.nowUtc().subtract(const Duration(minutes: 5)),
-            latitude: seconds == 310 ? 48.87 : 48.86,
+            latitude: latitude,
           ),
         );
       }
       await cubit.stop();
-
       final packets = await decryptEveryEvent(link, [relay]);
       expect(
         packets.expand((p) => p.updates).map((u) => u.position.latitude),
-        isNot(contains(60.0)),
+        everyElement(lessThan(49)),
       );
-      final finalFix = packets.last.updates.last;
-      expect(finalFix.position.latitude, 48.87);
-      expect(
-        packets
-            .expand((p) => p.updates)
-            .any(
-              (u) =>
-                  u.position.latitude == 48.86 &&
-                  u.position.time == firstActiveAt,
-            ),
-        isTrue,
-      );
-      final recorded = (await repository.fetchSingle(
-        id,
-      )).points.map((p) => p.status).toList();
-      expect(recorded.take(3), [
+      expect(packets.last.updates.last.position.latitude, 48.86);
+      expect((await repository.fetchSingle(id)).points.map((p) => p.status), [
         ActivityPointStatusEntity.active,
+        ActivityPointStatusEntity.paused,
         ActivityPointStatusEntity.paused,
         ActivityPointStatusEntity.active,
       ]);
-      expect(recorded.skip(3), everyElement(ActivityPointStatusEntity.active));
     },
   );
 
@@ -322,6 +493,42 @@ void main() {
       ]);
     },
   );
+
+  test('post-resume evidence only changes the next pause baseline', () async {
+    await startRecording();
+    final id = recording.state.activity!.id;
+    DateTime at(int millis) => startedAt.add(Duration(milliseconds: millis));
+    Future<void> score(int receipt, int capture) {
+      clock.set(at(receipt));
+      return recording.score(fixAt(at(capture)));
+    }
+
+    await score(4000, 1000); // The first resume's baseline is 3 s.
+    clock.set(at(10000));
+    await recording.pause();
+    clock.set(at(20000));
+    await recording.pause();
+    await score(22000, 22000); // Better evidence for the next pause.
+    await score(23000, 20500); // Still classified against the 3 s baseline.
+    clock.set(at(25000));
+    await recording.pause();
+    clock.set(at(35000));
+    await recording.pause();
+    await score(
+      36000,
+      35500,
+    ); // Now inside the private 1 s with a zero baseline.
+    await score(36500, 36500);
+
+    final saved = await repository.fetchSingle(id);
+    expect(saved.points.map((p) => p.status), [
+      ActivityPointStatusEntity.active,
+      ActivityPointStatusEntity.active,
+      ActivityPointStatusEntity.active,
+      ActivityPointStatusEntity.paused,
+      ActivityPointStatusEntity.active,
+    ]);
+  });
 
   test(
     'real resume anchor uses the resume instant rather than publication time',

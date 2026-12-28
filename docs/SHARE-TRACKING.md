@@ -411,6 +411,18 @@ Two defaults ship in the build configuration. Distributors can replace them with
   a GPS fix. Snapshots and the final update use the same frozen position. If no
   active fix is known, nothing is published until an active fix arrives after
   resume. This does not schedule a system wake-up or request a location fix.
+- **Late fixes are classified by the recorder before storage.** At each resume,
+  it freezes the smallest observed difference between receipt and capture
+  times from fixes that arrived before that instant. Fixes
+  received afterwards cannot change that estimate until a later resume. A
+  corrected timestamp less than one second past resume still counts as paused.
+  The correction is limited to the first five minutes. Without earlier
+  evidence, including after restoring an active recording, the recorder uses
+  raw timestamps for 30 seconds. Missing timestamps, or future timestamps
+  without an estimate, are treated as ambiguous for two seconds.
+  The estimate assumes at least one timely fix and a stable clock before
+  resume; a clock jump can misclassify fixes within the window. A pause fix
+  arriving after the cutoff is not caught by this guard.
 - **The publisher is opt-in and memory-only.** `LiveShareCubit` creates one
   ephemeral session when the user taps the live-share control. Regular points
   are sampled to 10 s, status transitions publish immediately, and snapshots

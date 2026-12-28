@@ -21,8 +21,12 @@ import 'recording_state.dart';
 /// kill is the subtlest logic in the application. Read its comments before
 /// changing it.
 class RecordingSession {
-  static const _delayedFixAfterResume = Duration(seconds: 30);
+  static const _unadjustedFixAfterResume = Duration(seconds: 30);
+  static const _adjustedFixAfterResume = Duration(minutes: 5);
   static const _untimedFixAfterResume = Duration(seconds: 2);
+  // Permit modest clock/receipt jitter without publishing an ambiguous fix.
+  // A prompt fix a second or more past resume does not need to wait.
+  static const _resumeJitter = Duration(seconds: 1);
 
   RecordingSession({
     ActivityRepository? activities,
@@ -56,6 +60,8 @@ class RecordingSession {
   DateTime? _startedAt;
   DateTime? _pauseStartedAt;
   Duration _completedPauses = Duration.zero;
+  Duration? _minimumObservedLag;
+  Duration? _resumeLagBaseline;
 
   /// The recording as it stands.
   RecordingState get state => _state;
@@ -140,8 +146,17 @@ class RecordingSession {
 
   /// Records a fix, if it is worth recording. See [_onScoreFix].
   Future<void> score(PositionEntity position) {
+    // Do not let the mutation queue attach a pre-restoration receipt to an
+    // activity that was not yet running when the fix arrived.
+    if (_state.activity == null) return Future<void>.value();
     final receivedAt = _clock.nowUtc();
     final receivedWhilePaused = _state.isPaused;
+    final capturedAt = position.time;
+    if (capturedAt != null) {
+      final lag = receivedAt.difference(capturedAt);
+      final minimum = _minimumObservedLag;
+      if (minimum == null || lag < minimum) _minimumObservedLag = lag;
+    }
     return _mutate(
       () => _onScoreFix(position, receivedAt, receivedWhilePaused),
     );
@@ -203,6 +218,8 @@ class RecordingSession {
       _startedAt = ongoing.startedAt;
       _completedPauses = ongoing.pausedDuration;
       _pauseStartedAt = null;
+      _minimumObservedLag = null;
+      _resumeLagBaseline = null;
 
       // Prefer the durable pause/resume checkpoint. Legacy activities have no
       // checkpoint yet and fall back to the last recorded point. Staying
@@ -226,11 +243,12 @@ class RecordingSession {
 
       final Duration elapsed;
       final checkpoint = await _activities.fetchRecordingCheckpoint(ongoing.id);
+      final restoredAt = _clock.nowUtc();
       if (checkpoint != null) {
         _completedPauses = checkpoint.completedPauses;
         _pauseStartedAt = checkpoint.pausedAt;
         elapsed =
-            (checkpoint.pausedAt ?? _clock.nowUtc()).difference(_startedAt!) -
+            (checkpoint.pausedAt ?? restoredAt).difference(_startedAt!) -
             _completedPauses;
         if (checkpoint.pausedAt == null) _startTicking();
       } else if (lastPoint != null &&
@@ -242,7 +260,7 @@ class RecordingSession {
         elapsed = lastPoint.time.difference(_startedAt!) - _completedPauses;
       } else {
         _startTicking();
-        elapsed = _clock.nowUtc().difference(_startedAt!) - _completedPauses;
+        elapsed = restoredAt.difference(_startedAt!) - _completedPauses;
       }
 
       final wasPaused = _pauseStartedAt != null;
@@ -254,6 +272,7 @@ class RecordingSession {
         _state.copyWith(
           activity: ongoing,
           isPaused: wasPaused,
+          lastResumedAt: wasPaused ? null : restoredAt,
           elapsedTime: elapsed.isNegative ? Duration.zero : elapsed,
         ),
       );
@@ -283,6 +302,8 @@ class RecordingSession {
       _elapsedTimer?.cancel();
       _pauseStartedAt = null;
       _completedPauses = Duration.zero;
+      _minimumObservedLag = null;
+      _resumeLagBaseline = null;
       _gapDetector.reset();
 
       final activity = await _activities.startNew(activityType: activityType);
@@ -306,16 +327,20 @@ class RecordingSession {
     final resumedAt = _state.lastResumedAt;
     if (resumedAt == null) return false;
     final sinceResume = receivedAt.difference(resumedAt);
-    // Compare receipt and resume in the same time source. A skewed GPS clock
-    // is not a reason to keep classifying the live trace as paused.
-    if (sinceResume.isNegative || sinceResume >= _delayedFixAfterResume) {
-      return false;
-    }
+    if (sinceResume.isNegative) return false;
+    final baseline = _resumeLagBaseline;
     final capturedAt = position.time;
-    if (capturedAt == null || capturedAt.isAfter(receivedAt)) {
+    if (capturedAt == null ||
+        (baseline == null && capturedAt.isAfter(receivedAt))) {
       return sinceResume < _untimedFixAfterResume;
     }
-    return capturedAt.isBefore(resumedAt);
+    // Receipt and resume use the same clock, even when GPS timestamps do not.
+    final window = baseline == null
+        ? _unadjustedFixAfterResume
+        : _adjustedFixAfterResume;
+    if (sinceResume >= window) return false;
+    return capturedAt.difference(resumedAt) + (baseline ?? Duration.zero) <
+        _resumeJitter;
   }
 
   Future<void> _onScoreFix(
@@ -433,6 +458,9 @@ class RecordingSession {
 
     final wasPaused = _state.isPaused;
     final now = _clock.nowUtc();
+    // Snapshot before the checkpoint write: fixes received after this
+    // instant are evidence for the next resume, never this one.
+    final lagAtTransition = _minimumObservedLag;
     final completedPauses =
         _completedPauses +
         (wasPaused && _pauseStartedAt != null
@@ -459,6 +487,7 @@ class RecordingSession {
     );
 
     if (wasPaused) {
+      _resumeLagBaseline = lagAtTransition;
       _startTicking();
     } else {
       _elapsedTimer?.cancel();
@@ -490,6 +519,8 @@ class RecordingSession {
       _startedAt = null;
       _pauseStartedAt = null;
       _completedPauses = Duration.zero;
+      _minimumObservedLag = null;
+      _resumeLagBaseline = null;
 
       _emit(
         _state.copyWith(

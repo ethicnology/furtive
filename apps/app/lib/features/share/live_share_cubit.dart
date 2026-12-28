@@ -150,6 +150,8 @@ class LiveShareCubit extends Cubit<LiveShareState> {
   static const liveCadence = Duration(seconds: 10);
   static const snapshotCadence = Duration(seconds: 30);
   static const shareLifetime = Duration(hours: 12);
+  // The viewer discards locations stamped more than two minutes in the future.
+  static const _viewerFutureSkew = Duration(minutes: 2);
   static const _relayCleanupTimeout = Duration(seconds: 1);
   static final _unsafeRelayReasonCharacters = RegExp(
     r'[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]',
@@ -650,14 +652,19 @@ class LiveShareCubit extends Cubit<LiveShareState> {
 
         final resumedAt = recording.lastResumedAt;
         final lastLiveAt = session.lastLiveAt;
+        final tooFarInFuture = point.time.isAfter(
+          _clock.nowUtc().add(_viewerFutureSkew),
+        );
         // The recorder, not the publisher, classifies late fixes. A fix the
         // recorder accepts with a skewed GPS clock must not sort behind the
         // resume marker or remain throttled until the GPS clock catches up.
         final sampleTime =
-            isActive &&
-                resumedAt != null &&
-                (point.time.isBefore(resumedAt) ||
-                    (lastLiveAt != null && point.time.isBefore(lastLiveAt)))
+            tooFarInFuture ||
+                (isActive &&
+                    resumedAt != null &&
+                    (point.time.isBefore(resumedAt) ||
+                        (lastLiveAt != null &&
+                            point.time.isBefore(lastLiveAt))))
             ? _transitionTime(session)
             : point.time;
         final status = _shareStatus(point.status);

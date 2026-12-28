@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Offline map storage errors are visible.** Failed refreshes, deletions and cache clears no longer go unreported.
 - **Deleting a kept map area asks for confirmation.**
 - **Pausing freezes the shared location.** Live Share keeps the last active fix visible without sending positions recorded during the pause.
-- **GPS fixes received just after resuming can still belong to the pause.** These delayed fixes no longer enter the live share, active statistics or GPX export.
+- **Late GPS fixes can still belong to the pause.** The recorder uses timestamps observed before resuming to keep delayed fixes out of the live share, active statistics and GPX export without stalling normal fixes when the clocks disagree.
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
