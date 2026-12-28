@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:activity_profile/activity_profile.dart';
+import 'package:collection/collection.dart' show mergeSort;
 import 'package:wall_clock/wall_clock.dart';
 import 'package:diagnostics/diagnostics.dart';
 import 'package:flutter/foundation.dart' show compute;
@@ -209,6 +210,9 @@ _GpxParseResult _parseGpxContent(_GpxParseRequest request) {
   }
 
   if (points.isEmpty) throw const GpxNoPointsError();
+  // SQLite drops subsecond precision. Preserve the order used by validation
+  // so the row ids also break timestamp ties in that order on reload.
+  mergeSort(points, compare: (a, b) => a.time.compareTo(b.time));
 
   final metadata = root.findElements('metadata').firstOrNull;
   final metadataName = _boundedMetadata(
@@ -308,14 +312,7 @@ class ImportActivityFromGpxUseCase {
 
     // min/max over the REAL (active) fixes only — not first/last, and not
     // the synthetic signalLost boundary duplicates (whose ±1µs offsets are
-    // an artifact of bracketing the gap, not an actual GPS fix). `points`
-    // follows document order, which for a multi-<trk> file with segments
-    // out of chronological order (e.g. concatenated from several
-    // recordings) would otherwise report a stoppedAt before startedAt. The
-    // per-segment stats themselves are unaffected (segments are re-sorted
-    // internally by ActivityEntity), but this metadata — the detail page's
-    // "started at" line and the export filename's timestamp — must reflect
-    // the real span.
+    // an artifact of bracketing the gap, not an actual GPS fix).
     final activeTimes = points
         .where((p) => p.status == ActivityPointStatusEntity.active)
         .map((p) => p.time);

@@ -80,6 +80,38 @@ void main() {
     },
   );
 
+  test(
+    'the validated GPX distance survives subsecond ties in SQLite',
+    () async {
+      final file = await writeGpx('''
+<gpx><trk><trkseg>
+  <trkpt lat="0" lon="0"><time>2026-12-27T10:00:00.100Z</time></trkpt>
+  <trkpt lat="0" lon="165"><time>2026-12-27T10:00:00.400Z</time></trkpt>
+  <trkpt lat="0" lon="0"><time>2026-12-27T10:00:00.200Z</time></trkpt>
+  <trkpt lat="0" lon="165"><time>2026-12-27T10:00:00.500Z</time></trkpt>
+  <trkpt lat="0" lon="0"><time>2026-12-27T10:00:00.300Z</time></trkpt>
+  <trkpt lat="0" lon="165"><time>2026-12-27T10:00:00.600Z</time></trkpt>
+</trkseg></trk></gpx>''');
+      final repository = ActivityRepository(
+        local: ActivityLocalDataSource(db: db),
+      );
+      final imported = await ImportActivityFromGpxUseCase(
+        activities: repository,
+      )(file);
+      expect(imported.activeDistanceMeters, lessThan(40075000));
+      final reloaded = await repository.fetchSingle(imported.id);
+      expect(reloaded.activeDistanceMeters, imported.activeDistanceMeters);
+      expect(reloaded.points.map((p) => p.position.longitude), [
+        0,
+        0,
+        0,
+        165,
+        165,
+        165,
+      ]);
+    },
+  );
+
   test('imports points with implausible or missing-data elevation', () async {
     final file = await writeGpx('''
 <gpx><trk><trkseg>
