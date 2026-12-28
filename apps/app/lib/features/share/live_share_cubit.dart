@@ -675,13 +675,14 @@ class LiveShareCubit extends Cubit<LiveShareState> {
         sinceSnapshot == null ||
         sinceSnapshot >= snapshotCadence) {
       session.lastSnapshotAt = update.position.time;
-      await _publishSnapshot(session);
+      await _publishSnapshot(session, terminal: update.finished);
     }
   }
 
   Future<void> _publishSnapshot(
     _LiveShareSession session, {
     LiveShareRelay? onlyRelay,
+    bool terminal = false,
   }) async {
     if (_session != session ||
         session.history.isEmpty ||
@@ -701,6 +702,7 @@ class LiveShareCubit extends Cubit<LiveShareState> {
       kind: shareLastKnownKind,
       content: content,
       onlyRelay: onlyRelay,
+      terminalSnapshot: terminal,
     );
   }
 
@@ -709,14 +711,27 @@ class LiveShareCubit extends Cubit<LiveShareState> {
     required int kind,
     required String content,
     LiveShareRelay? onlyRelay,
+    bool terminalSnapshot = false,
   }) {
     if (_session != session) return;
     final now = _clock.nowUtc();
     if (_expireIfNeeded(session, now)) return;
+    int? createdAt;
+    if (kind == shareLastKnownKind) {
+      final second = now.millisecondsSinceEpoch ~/ 1000;
+      final previous = session.latestSnapshotSecond;
+      // NIP-01 keeps the lowest ID on a same-second tie. The terminal
+      // snapshot must replace any earlier snapshot, including relay catch-up.
+      createdAt = terminalSnapshot && previous != null
+          ? max(second, previous + 1)
+          : second;
+      session.latestSnapshotSecond = max(createdAt, previous ?? createdAt);
+    }
     final event = Event.from(
       kind: kind,
       content: content,
       secretKey: session.publisher.secret,
+      createdAt: createdAt,
       tags: shareEventTags(
         topic: session.topic,
         expiresAt: session.expiresAt,
@@ -803,6 +818,7 @@ class _LiveShareSession {
   int processedPointCount = 0;
   DateTime? lastLiveAt;
   DateTime? lastSnapshotAt;
+  int? latestSnapshotSecond;
   SharePointStatus? lastPublishedStatus;
   bool? lastRecordingPaused;
 
