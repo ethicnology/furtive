@@ -16,6 +16,12 @@ import 'package:nostr/nostr.dart';
 
 import 'support/fakes.dart';
 
+String _relayOk(
+  bool accepted,
+  String reason, {
+  String id = 'unused-event-id',
+}) => jsonEncode(['OK', id, accepted, reason]);
+
 void main() {
   late LocalDatabase db;
   late FixedClock clock;
@@ -468,7 +474,7 @@ void main() {
           (state) => state.connectedRelays == (mix ? 1 : 0),
         );
         if (scenario == 'rejected') {
-          missing.addIncoming(jsonEncode(['AUTH', 'challenge']));
+          missing.addIncoming(_relayOk(false, 'auth-required: fixture'));
         } else {
           await missing.close();
         }
@@ -632,7 +638,7 @@ void main() {
     );
     addTearDown(cubit.close);
     await cubit.start();
-    oldRelay.addIncoming('["AUTH","challenge"]');
+    oldRelay.addIncoming(_relayOk(false, 'auth-required: fixture'));
     await cancelEntered.future;
 
     try {
@@ -973,21 +979,84 @@ void main() {
     expect(cubit.state.everConnected, isTrue);
   });
 
-  test('rejects a relay that requests NIP-42 authentication', () async {
+  test('publishes anonymously after a NIP-42 challenge', () async {
     await startRecording();
+    final snapshotSent = Completer<void>();
+    relay = _FakeRelay(
+      onSend: (message) {
+        final event = Event.deserialize(message);
+        relay.addIncoming(_relayOk(true, '', id: event.id));
+        if (event.kind == shareLastKnownKind && !snapshotSent.isCompleted) {
+          snapshotSent.complete();
+        }
+      },
+    );
     final cubit = buildCubit();
     addTearDown(cubit.close);
+    final connected = cubit.stream.firstWhere(
+      (state) => state.connectedRelays == 1,
+    );
     await cubit.start();
-    await Future<void>.delayed(const Duration(milliseconds: 20));
-
+    await connected;
+    final beforeChallenge = cubit.state;
     relay.addIncoming('["AUTH","challenge"]');
-    await Future<void>.delayed(const Duration(milliseconds: 40));
+    await Future<void>.delayed(Duration.zero);
 
-    expect(relay.closed, isTrue);
-    expect(cubit.state.connectedRelays, 0);
-    expect(cubit.state.rejectedRelays, 1);
-    expect(cubit.state.error, contains('unsupported NIP-42 auth'));
+    expect(cubit.state, same(beforeChallenge));
+    expect(relay.closed, isFalse);
+    expect(relay.sent, isEmpty, reason: 'never answer the challenge');
+
+    await recording.score(fixAt(startedAt.add(const Duration(seconds: 1))));
+    await snapshotSent.future.timeout(const Duration(seconds: 2));
+    expect(relay.sent.map((message) => Event.deserialize(message).kind), [
+      shareLiveKind,
+      shareLastKnownKind,
+    ]);
+    expect(cubit.state.connectedRelays, 1);
+    expect(cubit.state.rejectedRelays, 0);
+    expect(cubit.state.error, isNull);
+    expect(relayConnections, 1);
   });
+
+  for (final reason in ['auth-required', 'restricted', 'blocked']) {
+    test('rejects a challenged relay on a real $reason refusal', () async {
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      final connected = cubit.stream.firstWhere(
+        (state) => state.connectedRelays == 1,
+      );
+      final oneSecondTimers = <Timer>[];
+      await runZoned(
+        cubit.start,
+        zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, delay, callback) {
+            final timer = parent.createTimer(zone, delay, callback);
+            if (delay == const Duration(seconds: 1)) oneSecondTimers.add(timer);
+            return timer;
+          },
+        ),
+      );
+      await connected;
+      relay.addIncoming('["AUTH","challenge"]');
+      await Future<void>.delayed(Duration.zero);
+      expect(cubit.state.connectedRelays, 1);
+      expect(cubit.state.rejectedRelays, 0);
+      expect(relay.sent, isEmpty);
+
+      final rejected = cubit.stream.firstWhere(
+        (state) => state.rejectedRelays == 1,
+      );
+      relay.addIncoming(_relayOk(false, '$reason: fixture'));
+      final state = await rejected;
+      await Future<void>.delayed(Duration.zero);
+      expect(state.connectedRelays, 0);
+      expect(state.error, contains('rejected anonymous publishing'));
+      expect(relay.closed, isTrue);
+      expect(oneSecondTimers.where((timer) => timer.isActive), isEmpty);
+      await cubit.stop();
+      expect(relayConnections, 1);
+    });
+  }
 
   test('bounds and sanitizes untrusted relay rejection text', () async {
     final cubit = buildCubit();

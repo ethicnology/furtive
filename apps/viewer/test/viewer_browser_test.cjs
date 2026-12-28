@@ -20,6 +20,7 @@ function stubBrowser(events) {
   let hidden = false;
   let clockOffset = 0;
   let renewOnEvent;
+  let challenges = 0;
   const sockets = [];
   const retries = new Map();
   const setTimer = window.setTimeout.bind(window);
@@ -46,6 +47,7 @@ function stubBrowser(events) {
   const parse = JSON.parse;
   JSON.parse = function (...args) {
     const result = parse.apply(this, args);
+    if (Array.isArray(result) && result[0] === 'AUTH') challenges++;
     if (renewOnEvent && Array.isArray(result) && result[0] === 'EVENT' &&
         result[2]?.id === renewOnEvent) {
       // This parse occurs after viewer admission and before decrypt completes.
@@ -61,6 +63,7 @@ function stubBrowser(events) {
     readyState = 0;
     protocol = '';
     requests = 0;
+    commands = [];
     constructor() {
       super();
       sockets.push(this);
@@ -72,6 +75,7 @@ function stubBrowser(events) {
     }
     send(raw) {
       const [command, subscription] = parse(raw);
+      this.commands.push(command);
       if (command === 'REQ') {
         this.requests++;
         this.subscription = subscription;
@@ -82,12 +86,17 @@ function stubBrowser(events) {
       this.dispatchEvent(new CloseEvent('close', { code: 1000, wasClean: true }));
     }
     deliver(index) {
-      const data = JSON.stringify(['EVENT', this.subscription, events[index]]);
+      this.receive(['EVENT', this.subscription, events[index]]);
+    }
+    receive(message) {
+      const data = JSON.stringify(message);
       this.dispatchEvent(new MessageEvent('message', { data }));
     }
   };
   window.fixture = {
     sockets, visibility, retries, beforeUnload: 0,
+    get challenges() { return challenges; },
+    holdRetries() { retryClockEnabled = true; },
     disconnect() {
       retryClockEnabled = true;
       sockets.at(-1).close();
@@ -181,7 +190,7 @@ async function until(check, message, timeout = 5000) {
   assert.fail(message);
 }
 
-async function open(t) {
+async function open(t, { initialPosition = true } = {}) {
   const { href, events } = await (await fetch(`${origin}/fixture`)).json();
   const { browserContextId } = await send('Target.createBrowserContext');
   const { targetId } = await send('Target.createTarget', { url: 'about:blank', browserContextId });
@@ -236,9 +245,49 @@ async function open(t) {
     return !a.hidden && a.getAttribute('href') === ${JSON.stringify(uri(index))} &&
       [point?.lat.toFixed(6), point?.lng.toFixed(6)].join(',') === ${JSON.stringify(fix(index))};
   })()`);
-  await evaluate('fixture.sockets[0].deliver(0)');
-  await until(() => matches(0), 'initial marker and destination');
+  if (initialPosition) {
+    await evaluate('fixture.sockets[0].deliver(0)');
+    await until(() => matches(0), 'initial marker and destination');
+  }
   return { c, evaluate, matches, resize, touch, requested, uri };
+}
+
+async function challengeRelay(evaluate) {
+  await evaluate(`fixture.sockets[0].receive(['AUTH', 'fixture-challenge'])`);
+  await until(() => evaluate('fixture.challenges === 1'), 'AUTH challenge received');
+  assert.equal(await evaluate("document.querySelector('#relays').textContent"), '0/1 relays');
+  assert.equal(await evaluate('fixture.sockets[0].readyState'), 1);
+  assert.deepEqual(await evaluate('fixture.sockets[0].commands'), ['REQ']);
+}
+
+test('a viewer accepts service after AUTH, without counting the challenge as service', { timeout: 15000 }, async t => {
+  const { evaluate, matches } = await open(t, { initialPosition: false });
+  await challengeRelay(evaluate);
+  await evaluate(`fixture.sockets[0].receive(['EOSE', fixture.sockets[0].subscription])`);
+  await until(() => evaluate("document.querySelector('#relays').textContent === '1/1 relays'"), 'EOSE confirms anonymous service');
+  await evaluate('fixture.sockets[0].deliver(0)');
+  await until(() => matches(0), 'challenged relay delivers a position');
+  assert.deepEqual(await evaluate('fixture.sockets.map(socket => socket.commands)'), [['REQ']]);
+});
+
+for (const reason of ['auth-required', 'restricted']) {
+  test(`a viewer rejects a challenged relay only on a real ${reason} refusal`, { timeout: 15000 }, async t => {
+    const { evaluate } = await open(t, { initialPosition: false });
+    await challengeRelay(evaluate);
+    await evaluate(`(() => {
+      fixture.holdRetries();
+      fixture.sockets[0].receive(['CLOSED', fixture.sockets[0].subscription, ${JSON.stringify(`${reason}: fixture`)}]);
+    })()`);
+    await until(() => evaluate("document.querySelector('#relays').textContent === '0/1 relays · 1 rejected'"), 'CLOSED rejects the relay');
+    await evaluate(`(() => {
+      fixture.visibility(true);
+      fixture.visibility(false, 16000);
+      fixture.fireRetries();
+    })()`);
+    assert.equal(await evaluate('fixture.retries.size'), 0);
+    assert.equal(await evaluate('fixture.sockets[0].readyState'), 3);
+    assert.deepEqual(await evaluate('fixture.sockets.map(socket => socket.commands)'), [['REQ']]);
+  });
 }
 
 test('directions follows the sorted marker, survives geo tap and respects manual pan', { timeout: 20000 }, async t => {
