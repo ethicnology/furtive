@@ -63,6 +63,50 @@ void main() {
   }
 
   test(
+    'rejects cumulative distance that would generate too many splits',
+    () async {
+      final file = await writeGpx('''
+<gpx><trk><trkseg>
+  <trkpt lat="0" lon="0"/>
+  <trkpt lat="0" lon="165"/>
+  <trkpt lat="0" lon="0"/>
+  <trkpt lat="0" lon="165"/>
+</trkseg></trk></gpx>''');
+      await expectLater(
+        ImportActivityFromGpxUseCase()(file),
+        throwsA(isA<GpxParseError>()),
+      );
+      expect(await db.select(db.activities).get(), isEmpty);
+    },
+  );
+
+  test('rejects finite altitudes whose gain would overflow', () async {
+    final file = await writeGpx('''
+<gpx><trk><trkseg>
+  <trkpt lat="0" lon="0"><ele>-1e308</ele></trkpt>
+  <trkpt lat="0" lon="1"><ele>1e308</ele></trkpt>
+</trkseg></trk></gpx>''');
+    await expectLater(
+      ImportActivityFromGpxUseCase()(file),
+      throwsA(isA<GpxParseError>()),
+    );
+    expect(await db.select(db.activities).get(), isEmpty);
+  });
+
+  test('imports a long flight and derives its splits', () async {
+    final file = await writeGpx('''
+<gpx><trk><type>flight</type><trkseg>
+  <trkpt lat="51" lon="0"><ele>120</ele><time>2026-12-27T10:00:00Z</time></trkpt>
+  <trkpt lat="53" lon="-40"><ele>12400</ele><time>2026-12-27T13:00:00Z</time></trkpt>
+  <trkpt lat="41" lon="-74"><ele>30</ele><time>2026-12-27T17:00:00Z</time></trkpt>
+</trkseg></trk></gpx>''');
+    final imported = await ImportActivityFromGpxUseCase()(file);
+    expect(imported.activeDistanceInKm, greaterThan(5000));
+    expect(imported.kmSplits.length, greaterThan(5000));
+    expect(imported.activeElevationGain.isFinite, isTrue);
+  });
+
+  test(
     'rejects oversized streamed bytes despite a small reported size',
     () async {
       final file = _GrowingGpxFile();
