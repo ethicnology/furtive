@@ -130,9 +130,18 @@ class _Sharing extends Cubit<LiveShareState> implements LiveShareCubit {
   _Sharing() : super(const LiveShareState());
   var stopped = 0;
   var cleared = 0;
+  final starts = <String?>[];
   void update(LiveShareState value) => emit(value);
   @override
   bool get isConfigured => true;
+  @override
+  Future<String?> start({String? password}) async {
+    starts.add(password);
+    const link = 'https://viewer.example/share/#v1.explicit';
+    emit(const LiveShareState(status: LiveShareStatus.active, link: link));
+    return link;
+  }
+
   @override
   Future<void> stop() async {
     stopped++;
@@ -613,6 +622,52 @@ void main() {
     expect(find.text('Live sharing is still active.'), findsOneWidget);
     expect(find.textContaining('Nothing is published yet'), findsNothing);
   });
+
+  for (final replaced in [false, true]) {
+    testWidgets(
+      're-share with ${replaced ? 'a replaced' : 'an expired'} link requires a new explicit choice',
+      (tester) async {
+        await mount(tester);
+        sharing.update(
+          const LiveShareState(
+            status: LiveShareStatus.active,
+            link: 'https://viewer.example/share/#v1.old',
+            connectedRelays: 1,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Live connected'));
+        await tester.pumpAndSettle();
+        sharing.update(
+          replaced
+              ? const LiveShareState(
+                  status: LiveShareStatus.active,
+                  link: 'https://viewer.example/share/#v1.replacement',
+                  connectedRelays: 1,
+                )
+              : const LiveShareState(),
+        );
+        await tester.tap(find.text('Share activity'));
+        await tester.pumpAndSettle();
+
+        expect(sharing.starts, isEmpty);
+        expect(sheet.calls, 0);
+        final password = find.widgetWithText(TextField, 'Optional password');
+        expect(password, findsOneWidget);
+        if (replaced) {
+          await tester.tap(find.text('Cancel'));
+          await tester.pumpAndSettle();
+          expect(sharing.state.link, endsWith('.replacement'));
+          return;
+        }
+        await tester.enterText(password, 'new test password');
+        await tester.tap(find.text('Share activity'));
+        await tester.pumpAndSettle();
+        expect(sharing.starts, ['new test password']);
+        expect(sheet.calls, 1);
+      },
+    );
+  }
 
   testWidgets('the shell refreshes the list and opens the finished recording', (
     tester,
