@@ -3,14 +3,14 @@ import 'dart:io';
 
 import 'package:diagnostics/diagnostics.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
-/// Thrown when the user backs out of saving a file without completing the
-/// action — the desktop directory picker was dismissed, or the mobile share
-/// sheet was dismissed without picking a target. Callers should treat this
-/// as a silent no-op, not a failure to surface to the user.
+/// Thrown when a save is abandoned, whether the caller is no longer visible
+/// or the user dismisses the picker without completing the action. Callers
+/// should treat it as a silent no-op, not as a failure.
 class FileSaveCancelled extends AppError {
   const FileSaveCancelled() : super('Cancelled by the user');
 }
@@ -48,10 +48,12 @@ class FileSystemFacade {
     }
   }
 
+  /// Checks [canPresent] just before handing control to the system picker.
   static Future<void> save({
     required String content,
     required String filename,
     String? mimeType,
+    bool Function()? canPresent,
   }) async {
     try {
       // Mobile (Android/iOS): file_selector's getDirectoryPath() is NOT
@@ -67,16 +69,19 @@ class FileSystemFacade {
       // (Save to Files / Drive / AirDrop / another app), through machinery
       // that already handles scoped storage correctly. See H1 in
       // docs/REVIEW-2026-07-FULL-APP.md.
-      if (Platform.isAndroid || Platform.isIOS) {
+      if (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS) {
         await _saveViaShareSheet(
           content: content,
           filename: filename,
           mimeType: mimeType,
+          canPresent: canPresent,
         );
         return;
       }
       // Desktop: file_selector's directory picker + a real filesystem path
       // works as intended (no scoped-storage equivalent), so keep it.
+      if (canPresent?.call() == false) throw const FileSaveCancelled();
       await _saveViaDirectoryPicker(content: content, filename: filename);
     } on FileSaveCancelled {
       // Not an error — the user backed out. Let it propagate as-is so
@@ -92,6 +97,7 @@ class FileSystemFacade {
     required String content,
     required String filename,
     String? mimeType,
+    bool Function()? canPresent,
   }) async {
     final tmpDir = await getTemporaryDirectory();
 
@@ -119,6 +125,14 @@ class FileSystemFacade {
     // truncated to bytes, mangling any char above U+00FF (accented activity
     // names, Cyrillic, CJK, emoji) in the exported GPX.
     await file.writeAsBytes(utf8.encode(content));
+    if (canPresent?.call() == false) {
+      try {
+        await file.delete();
+      } on FileSystemException {
+        // Never shared; if deletion fails, the next purge can retry.
+      }
+      throw const FileSaveCancelled();
+    }
 
     final result = await SharePlus.instance.share(
       ShareParams(

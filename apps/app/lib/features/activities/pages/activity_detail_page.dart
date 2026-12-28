@@ -75,10 +75,8 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
       widget.loadMilestoneInterval ??
       () async =>
           (await PreferencesRepository().fetch()).mapMilestoneIntervalKm;
-  late final _exportActivityToGpxUseCase =
-      widget.exportActivity ?? ExportActivityToGpxUseCase().call;
-  late final _shareActivityUseCase =
-      widget.shareActivity ?? ShareActivityUseCase().call;
+  late final _exportActivityToGpxUseCase = ExportActivityToGpxUseCase();
+  late final _shareActivityUseCase = ShareActivityUseCase();
   String? _mapStyleUrl;
   int _mapMilestoneIntervalKm = 1;
   // _isMapStyleLoading covers ONLY the initial map-tile-style fetch.
@@ -372,13 +370,26 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
     );
   }
 
+  bool Function() _presentationGuard() {
+    final route = ModalRoute.of(context);
+    return () {
+      final lifecycle = WidgetsBinding.instance.lifecycleState;
+      return mounted &&
+          route?.isCurrent == true &&
+          (lifecycle == null || lifecycle == AppLifecycleState.resumed);
+    };
+  }
+
   Future<void> _exportToGpx() async {
     setState(() => _isExporting = true);
+    final canPresent = _presentationGuard();
+    final id = widget.activity.id;
 
     try {
-      await _exportActivityToGpxUseCase(widget.activity.id);
+      await (widget.exportActivity?.call(id) ??
+          _exportActivityToGpxUseCase(id, canPresent: canPresent));
 
-      if (mounted) {
+      if (mounted && canPresent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(AppLocalizations.of(context).gpxExportSuccess),
@@ -389,7 +400,7 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
       // The user backed out of the share sheet / directory picker —
       // silent no-op, not a failure (see L-G3 in docs/REVIEW-2026-07-FULL-APP.md).
     } catch (e) {
-      if (mounted) {
+      if (mounted && canPresent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
@@ -406,13 +417,13 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
   Future<void> _share() async {
     if (_isSharing) return;
     setState(() => _isSharing = true);
+    final canPresent = _presentationGuard();
+    final activity = widget.activity.copyWith(name: _currentName);
     try {
-      await _shareActivityUseCase(
-        context,
-        widget.activity.copyWith(name: _currentName),
-      );
+      await (widget.shareActivity?.call(context, activity) ??
+          _shareActivityUseCase(context, activity, canPresent: canPresent));
     } catch (e) {
-      if (mounted) {
+      if (mounted && canPresent()) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(

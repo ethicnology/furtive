@@ -8,7 +8,10 @@ class ExportActivityToGpxUseCase {
 
   final ActivityRepository _activities;
 
-  Future<void> call(String activityId) async {
+  Future<void> call(
+    String activityId, {
+    required bool Function() canPresent,
+  }) async {
     final activity = await _activities.fetchSingle(activityId);
     final gpx = generateGpx(activity);
 
@@ -19,6 +22,7 @@ class ExportActivityToGpxUseCase {
       content: gpx,
       filename: fileName,
       mimeType: 'application/gpx+xml',
+      canPresent: canPresent,
     );
   }
 
