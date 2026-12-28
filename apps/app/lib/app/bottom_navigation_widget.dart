@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:flutter/gestures.dart';
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:furtive/app/lock_screen_navigation.dart';
@@ -204,6 +206,28 @@ class _BottomNavigationWidgetState extends State<BottomNavigationWidget> {
     return false;
   }
 
+  // ScrollPosition.pointerScroll bypasses the boundary physics used by drags.
+  // Claim the signal inside the Scrollable so it cannot move before unlock.
+  void _onMapPointerSignal(PointerSignalEvent event) {
+    if (widget.lockScreen == null || !_atMap || event is! PointerScrollEvent) {
+      return;
+    }
+    final modifiers = ScrollConfiguration.of(context).pointerAxisModifiers;
+    final flipAxes =
+        event.kind == PointerDeviceKind.mouse &&
+        HardwareKeyboard.instance.logicalKeysPressed.any(modifiers.contains);
+    final rawDelta = flipAxes ? event.scrollDelta.dy : event.scrollDelta.dx;
+    final delta =
+        axisDirectionIsReversed(_pageController.position.axisDirection)
+        ? -rawDelta
+        : rawDelta;
+    if (delta <= 0) return;
+    GestureBinding.instance.pointerSignalResolver.register(event, (_) {
+      event.respond(allowPlatformDefault: false);
+      unawaited(_leaveMap(() => _pageController.position.pointerScroll(delta)));
+    });
+  }
+
   @override
   void dispose() {
     widget.lockScreen?.reportMap(null, fillsViewport: false);
@@ -227,7 +251,14 @@ class _BottomNavigationWidgetState extends State<BottomNavigationWidget> {
             _reportMap();
             setState(() => _currentIndex = index);
           },
-          children: _pages,
+          children: [
+            Listener(
+              onPointerSignal: _onMapPointerSignal,
+              behavior: HitTestBehavior.opaque,
+              child: _pages.first,
+            ),
+            ..._pages.skip(1),
+          ],
         ),
       ),
       bottomNavigationBar: BottomNavigationBar(

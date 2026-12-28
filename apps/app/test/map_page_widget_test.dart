@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:activity_profile/activity_profile.dart';
 import 'package:diagnostics/diagnostics.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -657,6 +658,29 @@ void main() {
     await tester.pump(const Duration(seconds: 9));
     await tester.tap(find.widgetWithText(SnackBarAction, 'Stop'));
     expect(sharing.stopped, 1);
+  });
+
+  testWidgets('horizontal pointer scroll waits for authorization at pixel 0', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    final controller = tester
+        .widget<PageView>(find.byType(PageView))
+        .controller!;
+    tester.binding.handlePointerEvent(
+      const PointerScrollEvent(
+        kind: PointerDeviceKind.mouse,
+        position: Offset(400, 360),
+        scrollDelta: Offset(650, 0),
+      ),
+    );
+    expect(controller.position.pixels, 0);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(controller.position.pixels, 0);
+    expect(shell.replies, hasLength(1));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    expect(controller.page, 1);
   });
 
   testWidgets('tap from the map waits for the unlock result', (tester) async {
