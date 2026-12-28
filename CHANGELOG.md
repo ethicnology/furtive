@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Offline map storage errors are visible.** Failed refreshes, deletions and cache clears no longer go unreported.
 - **Deleting a kept map area asks for confirmation.**
 - **Deleting a kept map area no longer stops when part of it is already gone.** The rest of the area is removed on the first attempt.
+- **Fixed missing progress reports for offline downloads on Android.** If a download stops making progress or ends incomplete, the app shows an error and lets you start it again.
+- **Temporary action messages expire.** Activity deletion offers Undo for six seconds, and the live-share reminder offers Stop for ten seconds.
 - **Pausing freezes the shared location.** Live Share shows the last active position instead of positions recorded during the pause. The recorder also checks fixes delivered after resume to keep late pause fixes out of the share, active statistics and GPX export.
 - **Stopping Live Share cancels a pending password.** Ending a recording or stopping a share while Argon2id is still deriving the password cancels the share rather than leaving it armed for the next recording. Stopping blocks concurrent GPS fixes immediately and limits how long the final flush can take.
 - **Live Share expires after 12 hours even without a new GPS fix.** This also applies when the recording is paused or when the share is still waiting for a recording to start.
