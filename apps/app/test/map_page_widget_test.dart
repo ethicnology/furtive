@@ -943,6 +943,31 @@ void main() {
     expect(sharing.stopped, 1);
   });
 
+  testWidgets('live-share reminder expires without stopping the share', (
+    tester,
+  ) async {
+    final shell = await mountGuardedShell(tester);
+    sheet.status = ShareResultStatus.dismissed;
+    sharing.update(
+      const LiveShareState(
+        status: LiveShareStatus.active,
+        link: 'https://viewer.example/share/#v1.test',
+        connectedRelays: 1,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Live connected'));
+    shell.replies.single.complete(true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Share activity'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SnackBarAction, 'Stop'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SnackBarAction, 'Stop'), findsNothing);
+    expect(sharing.stopped, 0);
+  });
+
   testWidgets('activity Undo survives temporary loss of window focus', (
     tester,
   ) async {

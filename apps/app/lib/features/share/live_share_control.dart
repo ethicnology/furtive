@@ -104,6 +104,7 @@ class LiveShareControl extends StatelessWidget {
               : l10n.liveShareNotPublished,
         ),
         duration: const Duration(seconds: 10),
+        persist: false,
         action: SnackBarAction(
           label: l10n.btnStop,
           onPressed: () => unawaited(sharing.stop()),

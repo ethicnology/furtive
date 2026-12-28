@@ -568,6 +568,8 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
           ..showSnackBar(
             SnackBar(
               content: Text(message),
+              duration: const Duration(seconds: 6),
+              persist: false,
               // Restore the saved row, not a potentially pre-stop page value.
               action: SnackBarAction(
                 label: undo,
