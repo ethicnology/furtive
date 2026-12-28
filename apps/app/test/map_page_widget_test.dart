@@ -14,6 +14,7 @@ import 'package:furtive/app/bottom_navigation_widget.dart';
 import 'package:furtive/app/global.dart';
 import 'package:furtive/app/lock_screen_controller.dart';
 import 'package:furtive/app/lock_screen_navigation.dart';
+import 'package:furtive/app/startup_gate.dart';
 import 'package:furtive/features/share/live_share_control.dart';
 import 'package:map_view/map_view.dart';
 import 'package:furtive/features/map/widgets/hold_to_confirm_button.dart';
@@ -31,6 +32,12 @@ import 'package:furtive/app/recording_event.dart';
 import 'package:recording_session/recording_session.dart';
 import 'package:preferences/preferences.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:furtive/features/permissions/bloc/permissions_bloc.dart';
+import 'package:furtive/features/permissions/bloc/permissions_event.dart';
+import 'package:furtive/features/permissions/permission_entity.dart';
+import 'package:furtive/features/permissions/permission_repository.dart';
+import 'package:furtive/features/permissions/pages/permissions_page.dart';
 import 'package:furtive/features/share/live_share_cubit.dart';
 import 'package:furtive/features/settings/settings_page.dart';
 import 'package:share_plus_platform_interface/share_plus_platform_interface.dart';
@@ -79,6 +86,35 @@ class _OptedIn extends PreferencesRepository {
       hasCompletedOnboarding: true,
     ),
   );
+}
+
+class _RecoveryPreferences extends _OptedIn {
+  bool fail = false;
+
+  @override
+  Future<PreferencesEntity> fetch() async {
+    if (fail) throw StateError('Preferences are unavailable');
+    return PreferencesEntity(
+      mapTheme: MapThemeEntity.dark,
+      hasCompletedOnboarding: true,
+    );
+  }
+}
+
+class _RecoveryPermissions extends PermissionRepository {
+  bool granted = false;
+
+  @override
+  Future<List<PermissionEntity>> getPermissions() async => [
+    PermissionEntity(
+      name: 'Location',
+      description: '',
+      permission: Permission.locationWhenInUse,
+      isGranted: granted,
+      isPermanentlyDenied: false,
+      isOptional: false,
+    ),
+  ];
 }
 
 class _Activities extends Cubit<ActivitiesState> implements ActivitiesBloc {
@@ -242,6 +278,74 @@ void main() {
       ),
     );
     await tester.pump();
+  }
+
+  for (final failsOnce in [false, true]) {
+    testWidgets(
+      failsOnce
+          ? 'permission recovery reports a preferences read failure and can retry'
+          : 'permission recovery Continue reaches the home shell',
+      (tester) async {
+        final prefs = _RecoveryPreferences();
+        final permissionSource = _RecoveryPermissions();
+        final permissions = PermissionsBloc(permissions: permissionSource);
+        final controller = LockScreenController(
+          recording: _WatchRecording(recording),
+          preferences: prefs,
+        );
+        final lockScreen = LockScreenNavigation(controller);
+        addTearDown(() async {
+          lockScreen.dispose();
+          await controller.dispose();
+          await permissions.close();
+          await prefs.close();
+        });
+        // No native map view is needed for the destination shell assertion.
+        map.update(const MapState(loadingStatus: LoadingStatus.loadingMap));
+        await tester.pumpWidget(
+          MultiBlocProvider(
+            providers: [
+              BlocProvider<PermissionsBloc>.value(value: permissions),
+              BlocProvider<MapBloc>.value(value: map),
+              BlocProvider<RecordingBloc>.value(value: recording),
+              BlocProvider<ActivitiesBloc>.value(value: activities),
+              BlocProvider<LiveShareCubit>.value(value: sharing),
+            ],
+            child: MaterialApp(
+              localizationsDelegates: AppLocalizations.localizationsDelegates,
+              supportedLocales: AppLocalizations.supportedLocales,
+              home: StartupGate(lockScreen: lockScreen, preferences: prefs),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(PermissionsPage), findsOneWidget);
+        expect(find.byType(StartupGate), findsNothing);
+        permissionSource.granted = true;
+        permissions.add(const LoadPermissions());
+        await tester.pumpAndSettle();
+
+        prefs.fail = failsOnce;
+        await tester.tap(find.text('Continue'));
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 400));
+        if (failsOnce) {
+          expect(
+            find.textContaining('Preferences are unavailable'),
+            findsOneWidget,
+          );
+          expect(find.byType(PermissionsPage), findsOneWidget);
+          prefs.fail = false;
+          await tester.tap(find.text('Continue'));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 400));
+        }
+        await tester.pump(const Duration(milliseconds: 400));
+        await tester.pump();
+        expect(find.byType(BottomNavigationWidget), findsOneWidget);
+        expect(find.byType(PermissionsPage), findsNothing);
+      },
+    );
   }
 
   testWidgets(

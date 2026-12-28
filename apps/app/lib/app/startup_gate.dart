@@ -27,9 +27,10 @@ import 'package:preferences/preferences.dart';
 /// shell. That is routing across four journeys, which is the shell's job and
 /// no feature's.
 class StartupGate extends StatefulWidget {
-  const StartupGate({super.key, required this.lockScreen});
+  const StartupGate({super.key, required this.lockScreen, this.preferences});
 
   final LockScreenNavigation lockScreen;
+  final PreferencesRepository? preferences;
 
   @override
   State<StartupGate> createState() => _StartupGateState();
@@ -38,7 +39,7 @@ class StartupGate extends StatefulWidget {
 class _StartupGateState extends State<StartupGate> {
   bool _hasNavigated = false;
   String? _navigationError;
-  final _preferences = PreferencesRepository();
+  late final _preferences = widget.preferences ?? PreferencesRepository();
 
   @override
   void initState() {
@@ -108,13 +109,18 @@ class _StartupGateState extends State<StartupGate> {
     // over the standalone PermissionsPage. PermissionsPage is only used as a
     // recovery fallback when an onboarded user has had a required permission
     // revoked (e.g. via system settings while the app was backgrounded).
+    final lockScreen = widget.lockScreen;
     final Widget destination;
     if (!prefs.hasCompletedOnboarding) {
-      destination = _onboarding();
+      destination = _onboarding(lockScreen);
     } else if (!allGranted) {
-      destination = PermissionsPage(onContinue: _afterPermissions);
+      destination = Builder(
+        builder: (routeContext) => PermissionsPage(
+          onContinue: () => _afterPermissions(routeContext, lockScreen),
+        ),
+      );
     } else {
-      destination = _home();
+      destination = _home(lockScreen);
     }
 
     await Navigator.of(
@@ -128,29 +134,49 @@ class _StartupGateState extends State<StartupGate> {
   /// permission page because permissions were denied must still see the
   /// wizard once they are granted, and the flag may have been written
   /// between this gate running and the user finishing.
-  Future<void> _afterPermissions() async {
-    final prefs = await _preferences.fetch();
-    if (!mounted) return;
-    final destination = prefs.hasCompletedOnboarding ? _home() : _onboarding();
+  Future<void> _afterPermissions(
+    BuildContext routeContext,
+    LockScreenNavigation lockScreen,
+  ) async {
+    final PreferencesEntity prefs;
+    try {
+      prefs = await _preferences.fetch();
+    } catch (error, trace) {
+      logs.severe('Load recovery preferences', error: error, trace: trace);
+      if (routeContext.mounted) {
+        ScaffoldMessenger.of(
+          routeContext,
+        ).showSnackBar(SnackBar(content: Text(error.toString())));
+      }
+      return;
+    }
+    if (!routeContext.mounted ||
+        ModalRoute.of(routeContext)?.isCurrent != true) {
+      return;
+    }
+    final destination = prefs.hasCompletedOnboarding
+        ? _home(lockScreen)
+        : _onboarding(lockScreen);
     await Navigator.of(
-      context,
+      routeContext,
     ).pushReplacement(MaterialPageRoute(builder: (_) => destination));
   }
 
   /// The wizard, with the permission step this app's permissions feature
   /// fills. The wizard asks for a step; choosing which one is the shell's.
-  Widget _onboarding() => Builder(
+  Widget _onboarding(LockScreenNavigation lockScreen) => Builder(
     builder: (context) => OnboardingPage(
       permissionsStep: (onReady) =>
           PermissionsStep(onRequiredGrantedChanged: onReady),
       onPreviewLocale: context.read<LocaleCubit>().setLocale,
       onFinished: () => Navigator.of(
         context,
-      ).pushReplacement(MaterialPageRoute(builder: (_) => _home())),
+      ).pushReplacement(MaterialPageRoute(builder: (_) => _home(lockScreen))),
     ),
   );
 
-  Widget _home() => BottomNavigationWidget(lockScreen: widget.lockScreen);
+  Widget _home(LockScreenNavigation lockScreen) =>
+      BottomNavigationWidget(lockScreen: lockScreen);
 
   @override
   Widget build(BuildContext context) {
