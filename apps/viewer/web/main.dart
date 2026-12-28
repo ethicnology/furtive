@@ -291,6 +291,10 @@ class LiveViewer {
         if (!event.persisted) _stop();
       }).toJS,
     );
+    web.window.addEventListener(
+      'hashchange',
+      ((web.Event _) => web.window.location.reload()).toJS,
+    );
     web.document.addEventListener(
       'visibilitychange',
       ((web.Event _) => _updateVisibility()).toJS,

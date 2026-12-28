@@ -74,11 +74,12 @@ function stubBrowser(events) {
       }, 0);
     }
     send(raw) {
-      const [command, subscription] = parse(raw);
+      const [command, subscription, filter] = parse(raw);
       this.commands.push(command);
       if (command === 'REQ') {
         this.requests++;
         this.subscription = subscription;
+        this.author = filter.authors[0];
       }
     }
     close() {
@@ -379,6 +380,17 @@ test('an admitted terminal update survives renewal and prevents a later refresh'
   })()`);
   assert.deepEqual(await evaluate('fixture.sockets.map(s => s.requests)'), [1, 1]);
   assert.ok(await matches(6), 'a later foreground leaves the final destination intact');
+});
+
+test('changing the share fragment clears the track and subscribes to the new share', { timeout: 15000 }, async t => {
+  const { evaluate } = await open(t);
+  const author = await evaluate('fixture.sockets[0].author');
+  const { href } = await (await fetch(`${origin}/fixture`)).json();
+  await evaluate(`window.location.hash = ${JSON.stringify(new URL(href).hash)}; true`);
+  await until(() => evaluate(
+    `Boolean(window.fixture?.sockets[0]?.author && window.fixture.sockets[0].author !== ${JSON.stringify(author)})`,
+  ).catch(() => false), 'the new share has a different subscription');
+  assert.equal(await evaluate("document.querySelector('#directions').hidden"), true);
 });
 
 test('foreground does not interrupt retry backoff after disconnection', { timeout: 15000 }, async t => {
