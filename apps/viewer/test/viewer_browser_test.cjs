@@ -133,13 +133,13 @@ function stubBrowser(events) {
   addEventListener('beforeunload', () => fixture.beforeUnload++);
 }
 
-function send(method, params = {}, sessionId) {
+function send(method, params = {}, sessionId, timeout = 5000) {
   return new Promise((resolve, reject) => {
     const callId = ++id;
     const timer = setTimeout(() => {
       pending.delete(callId);
       reject(Error(`${method} timed out`));
-    }, 5000);
+    }, timeout);
     pending.set(callId, {
       method,
       resolve: result => { clearTimeout(timer); resolve(result); },
@@ -185,8 +185,9 @@ before(async () => {
       }
     }
   });
-  await send('Browser.getVersion');
-}, { timeout: 15000 });
+  // The first Chrome launch on a fresh CI runner can take well over 5 seconds.
+  await send('Browser.getVersion', {}, undefined, 45000);
+}, { timeout: 60000 });
 
 after(async () => {
   for (const child of [browser, server]) {
