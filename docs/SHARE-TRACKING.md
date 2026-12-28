@@ -415,11 +415,16 @@ Two defaults ship in the build configuration. Distributors can replace them with
   it freezes the smallest observed difference between receipt and capture
   times from fixes that arrived before that instant. Fixes
   received afterwards cannot change that estimate until a later resume. A
-  corrected timestamp less than one second past resume still counts as paused.
-  The correction is limited to the first five minutes. Without earlier
-  evidence, including after restoring an active recording, the recorder uses
-  raw timestamps for 30 seconds. Missing timestamps, or future timestamps
-  without an estimate, are treated as ambiguous for two seconds.
+  positive lag below 30 seconds can be delivery latency, so it is treated as
+  zero. Negative lags and positive lags of 30 seconds or more are applied as
+  measured. A timestamp less than one second past resume after correction
+  still counts as paused. As a result, if the phone is `N` seconds ahead of GPS
+  with `0 < N < 30`, even fresh fixes count as paused until about `N + 1` seconds
+  after resume. The classification window is five minutes when a lag was
+  measured, even when it is treated as zero. With no measurement, including
+  after restoring an active recording, the recorder uses raw timestamps for
+  30 seconds. Missing timestamps, or future timestamps without an estimate,
+  are treated as ambiguous for two seconds.
   The estimate assumes at least one timely fix and a stable clock before
   resume; a clock jump can misclassify fixes within the window. A pause fix
   arriving after the cutoff is not caught by this guard.

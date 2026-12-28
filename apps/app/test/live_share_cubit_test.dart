@@ -254,6 +254,90 @@ void main() {
     );
   }
 
+  test('a three-second delivery lag cannot expose pause fixes', () async {
+    await startRecording();
+    final id = recording.state.activity!.id;
+    clock.advance(const Duration(seconds: 3));
+    await recording.score(fixAt(startedAt, latitude: 45));
+    final cubit = buildCubit();
+    addTearDown(cubit.close);
+    final link = (await cubit.start())!;
+    await recording.pause();
+    clock.advance(const Duration(seconds: 10));
+    await recording.pause();
+    final resumedAt = clock.nowUtc();
+    final capturedAt = resumedAt.subtract(const Duration(seconds: 1));
+    clock.advance(const Duration(seconds: 2));
+    await recording.score(fixAt(capturedAt, latitude: 60));
+    clock.set(resumedAt.add(const Duration(seconds: 31)));
+    await recording.score(fixAt(capturedAt, latitude: 61));
+    clock.advance(const Duration(seconds: 1));
+    await recording.score(fixAt(clock.nowUtc(), latitude: 45.001));
+    await cubit.stop();
+    await recording.stop();
+
+    final saved = await repository.fetchSingle(id);
+    await assertPausedFixesNotPublished(link, saved, [45, 45.001]);
+    expect(saved.points.map((p) => p.status), [
+      ActivityPointStatusEntity.active,
+      ActivityPointStatusEntity.paused,
+      ActivityPointStatusEntity.paused,
+      ActivityPointStatusEntity.active,
+    ]);
+  });
+
+  for (final secondsAhead in [10, 29, 30]) {
+    test('real fixes respect the skew threshold at $secondsAhead s', () async {
+      await startRecording();
+      final id = recording.state.activity!.id;
+      Future<void> score(double latitude) => recording.score(
+        fixAt(
+          clock.nowUtc().subtract(Duration(seconds: secondsAhead)),
+          latitude: latitude,
+        ),
+      );
+      await score(45);
+      final cubit = buildCubit();
+      addTearDown(cubit.close);
+      final link = (await cubit.start())!;
+      await recording.pause();
+      clock.advance(const Duration(seconds: 10));
+      await recording.pause();
+      final resumedAt = clock.nowUtc();
+      final shouldCorrect = secondsAhead == 30;
+      final firstActiveAt = resumedAt.add(
+        Duration(seconds: shouldCorrect ? 2 : secondsAhead + 1),
+      );
+      if (!shouldCorrect) {
+        clock.set(resumedAt.add(const Duration(seconds: 2)));
+        await score(60);
+        clock.set(resumedAt.add(Duration(seconds: secondsAhead)));
+        await score(61);
+      }
+      clock.set(firstActiveAt);
+      await score(45.001);
+      await cubit.stop();
+
+      final saved = await repository.fetchSingle(id);
+      await assertPausedFixesNotPublished(link, saved, [45, 45.001]);
+      expect(saved.points.map((p) => p.status), [
+        ActivityPointStatusEntity.active,
+        if (!shouldCorrect) ...[
+          ActivityPointStatusEntity.paused,
+          ActivityPointStatusEntity.paused,
+        ],
+        ActivityPointStatusEntity.active,
+      ]);
+      final live = await decryptLiveUpdates(link);
+      expect(
+        live.firstWhere((u) => u.position.latitude == 45.001).position.time,
+        shouldCorrect
+            ? firstActiveAt
+            : resumedAt.add(const Duration(seconds: 1)),
+      );
+    });
+  }
+
   for (final batch in [false, true]) {
     test(
       'frozen pre-resume lag excludes long-delayed pause fixes (${batch ? 'batched' : 'single'})',
@@ -503,13 +587,13 @@ void main() {
       return recording.score(fixAt(at(capture)));
     }
 
-    await score(4000, 1000); // The first resume's baseline is 3 s.
+    await score(4000, -26000); // The first resume's baseline is 30 s.
     clock.set(at(10000));
     await recording.pause();
     clock.set(at(20000));
     await recording.pause();
     await score(22000, 22000); // Better evidence for the next pause.
-    await score(23000, 20500); // Still classified against the 3 s baseline.
+    await score(23000, 20500); // Still classified against the 30 s baseline.
     clock.set(at(25000));
     await recording.pause();
     clock.set(at(35000));

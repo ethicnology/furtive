@@ -24,6 +24,7 @@ class RecordingSession {
   static const _unadjustedFixAfterResume = Duration(seconds: 30);
   static const _adjustedFixAfterResume = Duration(minutes: 5);
   static const _untimedFixAfterResume = Duration(seconds: 2);
+  static const _minimumPositiveSkew = Duration(seconds: 30);
   // Permit modest clock/receipt jitter without publishing an ambiguous fix.
   // A prompt fix a second or more past resume does not need to wait.
   static const _resumeJitter = Duration(seconds: 1);
@@ -487,7 +488,15 @@ class RecordingSession {
     );
 
     if (wasPaused) {
-      _resumeLagBaseline = lagAtTransition;
+      // A small positive lag can be delivery latency, not clock skew.
+      // Keep zero distinct from null so a measured lag still gives the
+      // longer classification window.
+      _resumeLagBaseline =
+          lagAtTransition != null &&
+              lagAtTransition > Duration.zero &&
+              lagAtTransition < _minimumPositiveSkew
+          ? Duration.zero
+          : lagAtTransition;
       _startTicking();
     } else {
       _elapsedTimer?.cancel();
