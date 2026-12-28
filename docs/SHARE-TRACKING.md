@@ -424,7 +424,7 @@ Two defaults ship in the build configuration. Distributors can replace them with
   only moves earlier, so a second recording would leave the observer looking at
   the first one's figures forever. Following several recordings would require an
   activity identifier on the wire and a reset path in the viewer.
-- **One share follows exactly one recording.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. If the phone is offline or the update does not arrive, the viewer shows the last position aging instead. A relay's catch-up cannot overwrite the final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
+- **One share follows exactly one recording.** When the bound recording stops — or the user stops sharing — the publisher stops accepting new fixes and waits at most five seconds for the publish queue to hand a final `f` update and snapshot to the sockets. Without the final update the viewer cannot tell that the share ended: a live position ages, while a paused share still reads `PAUSED`. A relay's catch-up cannot overwrite the final snapshot. The share then returns to idle without waiting for the sockets to close; relay cleanup runs in parallel, with a one-second deadline per operation. A leaked link cannot stream a *later* recording.
 
   If a recording ends during password derivation, the share is cancelled without creating a link or contacting relays. This also applies if the recording started during derivation. A share only stays armed for a future recording if no recording began or was already running during derivation.
 - **An armed, active, or paused share expires after 12 hours.** The publisher does not wait for a GPS fix to stop, and checks the deadline before reconnecting in case the device slept through it. It does not attempt a final update after expiry.
@@ -438,8 +438,8 @@ Two defaults ship in the build configuration. Distributors can replace them with
 - **Directions shares only the destination when tapped.** On Android and iOS, the external maps app receives the last known position, not the share link or a referrer; the viewer does not access the observer's location.
 - **Breaking change for self-hosters:** replace raster `.png` endpoints with real `.mvt` tiles and rebuild the viewer. Packaging refuses a `.png` tile URL; changing the filename alone does not convert the data. For a separate tile origin, set `VIEWER_TILE_URL` at build time, use HTTPS, and configure the tile server to send `Access-Control-Allow-Origin` for the viewer's origin (or `*` for public tiles). A third-party basemap must be keyless: anything compiled into a public JS bundle is visible to visitors.
 - **The GitHub Pages deployment uses `https://maps.bullbitcoin.com/planet/{z}/{x}/{y}.mvt`.** Pages cannot proxy tiles. The packager grants only `https://maps.bullbitcoin.com` in addition to the existing `connect-src` sources and does not widen `img-src`. The tile host sees the visitor's IP address, CORS `Origin` and the viewed area inferred from tile coordinates. It receives no `Referer`, link fragment or decrypted positions. No change to the share link or relay protocol is required.
-- **That deployment is for verification, not production, and the gap is wider
-  than the CSP alone.** Measured on `https://furtive.ethicnology.com/share/`
+- **GitHub Pages serves the default public viewer, but cannot set custom
+  response headers.** Measured on `https://furtive.ethicnology.com/share/`
   (2026-08-19), Pages returns `server`, `content-type`, `etag`, `cache-control`,
   `access-control-allow-origin: *` and its cache telemetry — and none of
   `content-security-policy`, `x-frame-options`, `strict-transport-security`,
