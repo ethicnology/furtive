@@ -17,9 +17,6 @@ const _maxGpxFileBytes = 10 * 1024 * 1024;
 const maxGpxTrackPoints = 200000;
 // About one trip around Earth; caps the number of one-kilometre splits.
 const _maxGpxActiveDistanceMeters = 40075000;
-// Allow below-sea-level tracks and high-altitude flights.
-const _minGpxElevationMeters = -12000;
-const _maxGpxElevationMeters = 30000;
 const _maxGpxNameLength = 120;
 const _maxGpxDescriptionLength = 2000;
 const _maxGpxXmlDepth = 64;
@@ -137,10 +134,6 @@ _GpxParseResult _parseGpxContent(_GpxParseRequest request) {
   for (final group in groups) {
     final groupPoints = <ActivityPointEntity>[];
     for (final parsed in group) {
-      if (parsed.elevation < _minGpxElevationMeters ||
-          parsed.elevation > _maxGpxElevationMeters) {
-        throw GpxParseError('Elevation is out of range');
-      }
       final time =
           parsed.time ??
           (lastTime?.add(const Duration(seconds: 1)) ?? request.fallbackTime);

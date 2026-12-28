@@ -32,7 +32,12 @@ GpxPoint? parseTrkpt(XmlElement point) {
       .firstOrNull
       ?.innerText;
   final eleRaw = eleStr != null ? double.tryParse(eleStr) : null;
-  final elevation = (eleRaw != null && eleRaw.isFinite) ? eleRaw : 0.0;
+  // Keep ordinary below-sea-level tracks and high-altitude flights. Treat
+  // implausible readings (including no-data sentinels) like missing elevation.
+  final elevation =
+      eleRaw != null && eleRaw.isFinite && eleRaw >= -1000 && eleRaw <= 30000
+      ? eleRaw
+      : 0.0;
 
   final timeStr = point
       .findElements('time', namespaceUri: '*')

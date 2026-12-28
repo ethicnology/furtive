@@ -80,17 +80,23 @@ void main() {
     },
   );
 
-  test('rejects finite altitudes whose gain would overflow', () async {
+  test('imports points with implausible or missing-data elevation', () async {
     final file = await writeGpx('''
 <gpx><trk><trkseg>
   <trkpt lat="0" lon="0"><ele>-1e308</ele></trkpt>
   <trkpt lat="0" lon="1"><ele>1e308</ele></trkpt>
+  <trkpt lat="0" lon="2"><ele>-32768</ele></trkpt>
+  <trkpt lat="0" lon="3"><ele>-9999</ele></trkpt>
 </trkseg></trk></gpx>''');
-    await expectLater(
-      ImportActivityFromGpxUseCase()(file),
-      throwsA(isA<GpxParseError>()),
-    );
-    expect(await db.select(db.activities).get(), isEmpty);
+    final imported = await ImportActivityFromGpxUseCase()(file);
+    expect(imported.points.map((point) => point.position.elevation), [
+      0,
+      0,
+      0,
+      0,
+    ]);
+    expect(imported.activeElevationGain, 0);
+    expect(await db.select(db.activities).get(), hasLength(1));
   });
 
   test('imports a long flight and derives its splits', () async {

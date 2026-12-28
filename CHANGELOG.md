@@ -24,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **An ended share keeps its final position.** The final saved update can show the ended state even to someone who opens the link later.
 - **The viewer fits better in landscape.** Controls respect the screen's safe areas without squeezing the map unnecessarily.
 - **Undo remains available after opening the Android notification shade.** Returning to the activity list no longer dismisses the pending Undo.
-- **Invalid GPX tracks are refused before import.** Implausible altitude or distance no longer produces broken statistics or an excessive number of splits.
+- **GPX import keeps tracks with missing or implausible elevation readings.** Excessive track distances are still refused before they can generate too many splits.
 - **Undo restores the renamed activity.** Deleting an activity after renaming it no longer brings back its old name.
 - **Live Share keeps working after a binary relay message.** The app and viewer ignore the message, and the viewer cancels oversized map tile downloads.
 - **Turning off map tiles takes effect immediately.** The live MapLibre style is replaced with a local blank style as soon as you switch off “Map tiles” in Preferences. It no longer waits for a GPS fix or an app restart.
