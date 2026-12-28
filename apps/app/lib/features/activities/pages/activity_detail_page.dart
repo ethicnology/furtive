@@ -552,7 +552,7 @@ class _ActivityDetailPageState extends State<ActivityDetailPage> {
       // Read before the page pops: afterwards this element is defunct and
       // the undo action would have nothing to dispatch on.
       final bloc = context.read<ActivitiesBloc>();
-      final deleted = widget.activity;
+      final deleted = widget.activity.copyWith(name: _currentName);
       bloc.add(DeleteActivity(activityId: deleted.id, completion: completion));
       try {
         await completion.future;

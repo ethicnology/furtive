@@ -371,7 +371,7 @@ void main() {
     expect(find.text('Activity deleted successfully'), findsOneWidget);
   });
 
-  testWidgets('deleting offers an undo that puts the activity back', (
+  testWidgets('deleting offers an undo that restores the current name', (
     tester,
   ) async {
     // Pushed from a host page, like the one that proves the delete returns
@@ -392,6 +392,8 @@ void main() {
     );
     await tester.tap(find.text('Open activity'));
     await tester.pumpAndSettle();
+    await rename(tester, 'Lakeside run');
+    expect(find.text('Lakeside run'), findsOneWidget);
     await menuAction(tester, 'Delete activity');
     await tester.tap(find.widgetWithText(TextButton, 'Delete'));
     await tester.pumpAndSettle();
@@ -403,7 +405,7 @@ void main() {
     // have nothing left to look up.
     final restored = bloc.events.whereType<RestoreActivity>().single;
     expect(restored.activity.id, activity.id);
-    expect(restored.activity.name, activity.name);
+    expect(restored.activity.name, 'Lakeside run');
   });
 
   testWidgets(
