@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Avaa asetukset",
   "mapHoldStopProgress": "Pidä pohjassa · {seconds}",
   "liveSharePreparing": "Valmistellaan…",
-  "liveShareConnected": "Suora yhdistetty",
+  "liveShareConnected": "Yhdistetty",
   "liveShareDisconnected": "Yhdistetään uudelleen…",
   "liveShareConnecting": "Yhdistetään…",
   "liveShareNotPublished": "Mitään ei ole vielä julkaistu – linkki pysyy tyhjänä, kunnes jokin välityspalvelin vastaa.",

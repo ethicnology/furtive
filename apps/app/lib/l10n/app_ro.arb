@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Deschide setările",
   "mapHoldStopProgress": "Ține apăsat · {seconds}",
   "liveSharePreparing": "Se pregătește…",
-  "liveShareConnected": "Conectat în direct",
+  "liveShareConnected": "Conectat",
   "liveShareDisconnected": "Se reconectează…",
   "liveShareConnecting": "Se conectează…",
   "liveShareNotPublished": "Încă nu s-a publicat nimic — linkul rămâne gol până când răspunde un releu.",

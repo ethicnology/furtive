@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Öppna inställningar",
   "mapHoldStopProgress": "Fortsätt hålla · {seconds}",
   "liveSharePreparing": "Förbereder…",
-  "liveShareConnected": "Live ansluten",
+  "liveShareConnected": "Ansluten",
   "liveShareDisconnected": "Återansluter…",
   "liveShareConnecting": "Ansluter…",
   "liveShareNotPublished": "Inget har publicerats än – länken förblir tom tills ett relä svarar.",

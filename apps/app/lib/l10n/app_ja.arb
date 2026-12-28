@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "設定を開く",
   "mapHoldStopProgress": "長押しを継続 · {seconds}",
   "liveSharePreparing": "準備中…",
-  "liveShareConnected": "ライブ接続済み",
+  "liveShareConnected": "接続済み",
   "liveShareDisconnected": "再接続中…",
   "liveShareConnecting": "接続中…",
   "liveShareNotPublished": "まだ何も公開されていません。リレーが応答するまでリンクは空のままです。",

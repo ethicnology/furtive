@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Ayarları aç",
   "mapHoldStopProgress": "Basılı tutmaya devam et · {seconds}",
   "liveSharePreparing": "Hazırlanıyor…",
-  "liveShareConnected": "Canlı bağlandı",
+  "liveShareConnected": "Bağlandı",
   "liveShareDisconnected": "Yeniden bağlanıyor…",
   "liveShareConnecting": "Bağlanıyor…",
   "liveShareNotPublished": "Henüz hiçbir şey yayınlanmadı — bir relay yanıt verene kadar bağlantı boş kalır.",

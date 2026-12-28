@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Відкрити налаштування",
   "mapHoldStopProgress": "Тримай далі · {seconds}",
   "liveSharePreparing": "Підготовка…",
-  "liveShareConnected": "Ефір підключено",
+  "liveShareConnected": "Підключено",
   "liveShareDisconnected": "Перепідключення…",
   "liveShareConnecting": "Підключення…",
   "liveShareNotPublished": "Поки нічого не опубліковано — посилання лишатиметься порожнім, доки не відповість якийсь релей.",

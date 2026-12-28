@@ -268,7 +268,11 @@ void main() {
   final ceased = <({ActivityEntity activity, bool mapWasVisible})>[];
   setUp(ceased.clear);
 
-  Future<void> mount(WidgetTester tester, {ValueNotifier<int>? tab}) async {
+  Future<void> mount(
+    WidgetTester tester, {
+    ValueNotifier<int>? tab,
+    Locale locale = const Locale('en'),
+  }) async {
     await tester.pumpWidget(
       MultiBlocProvider(
         providers: [
@@ -278,7 +282,7 @@ void main() {
           BlocProvider<LiveShareCubit>.value(value: sharing),
         ],
         child: MaterialApp(
-          locale: const Locale('en'),
+          locale: locale,
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
           home: MapPage(
@@ -568,7 +572,7 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Live connected'));
+      await tester.tap(find.text('Connected'));
       await tester.pumpAndSettle();
       await tester.tap(find.text('Stop'));
       await tester.pumpAndSettle();
@@ -576,6 +580,39 @@ void main() {
       expect(find.text('Share'), findsOneWidget);
     },
   );
+
+  for (final (locale, status, title) in [
+    ('en', 'Connected', 'Share live location'),
+    ('fr', 'Connecté', 'Partager la position en direct'),
+  ]) {
+    testWidgets('the connected button announces live sharing in $locale', (
+      tester,
+    ) async {
+      final semantics = tester.ensureSemantics();
+      try {
+        sharing.update(
+          const LiveShareState(
+            status: LiveShareStatus.active,
+            connectedRelays: 1,
+            everConnected: true,
+          ),
+        );
+        await mount(tester, locale: Locale(locale));
+        await tester.pumpAndSettle();
+        final button = find.widgetWithText(FloatingActionButton, status);
+        expect(
+          tester.getSemantics(button),
+          isSemantics(
+            label: '$title\n$status',
+            isButton: true,
+            hasTapAction: true,
+          ),
+        );
+      } finally {
+        semantics.dispose();
+      }
+    });
+  }
 
   testWidgets('a link handed over before any relay answers says so', (
     tester,
@@ -621,7 +658,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Live connected'));
+    await tester.tap(find.text('Connected'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Share activity'));
     await tester.pumpAndSettle();
@@ -643,7 +680,7 @@ void main() {
           ),
         );
         await tester.pumpAndSettle();
-        await tester.tap(find.text('Live connected'));
+        await tester.tap(find.text('Connected'));
         await tester.pumpAndSettle();
         sharing.update(
           replaced
@@ -925,7 +962,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Live connected'));
+    await tester.tap(find.text('Connected'));
     shell.replies.single.complete(true);
     await tester.pumpAndSettle();
     shell.guard.messengerKey.currentState!.showSnackBar(
@@ -956,7 +993,7 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Live connected'));
+    await tester.tap(find.text('Connected'));
     shell.replies.single.complete(true);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Share activity'));

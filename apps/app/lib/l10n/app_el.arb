@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "Άνοιγμα ρυθμίσεων",
   "mapHoldStopProgress": "Κράτα πατημένο · {seconds}",
   "liveSharePreparing": "Προετοιμασία…",
-  "liveShareConnected": "Συνδέθηκε ζωντανά",
+  "liveShareConnected": "Συνδέθηκε",
   "liveShareDisconnected": "Επανασύνδεση…",
   "liveShareConnecting": "Σύνδεση…",
   "liveShareNotPublished": "Δεν έχει δημοσιευτεί τίποτα ακόμη — ο σύνδεσμος μένει κενός μέχρι να απαντήσει κάποιο relay.",

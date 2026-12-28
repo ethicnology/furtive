@@ -12,7 +12,7 @@
   "mapOpenLocationSettings": "فتح الإعدادات",
   "mapHoldStopProgress": "استمر بالضغط · {seconds}",
   "liveSharePreparing": "جارٍ التحضير…",
-  "liveShareConnected": "متصل مباشرةً",
+  "liveShareConnected": "متصل",
   "liveShareDisconnected": "إعادة الاتصال…",
   "liveShareConnecting": "جارٍ الاتصال…",
   "liveShareNotPublished": "لم يُنشر شيء بعد — يبقى الرابط فارغًا حتى يستجيب أحد المرحّلات.",
