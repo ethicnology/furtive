@@ -5,7 +5,7 @@ All notable changes to this project are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.5.0] - 2026-12-28
+## [1.5.0] - 2026-12-29
 
 ### Added
 - **A basemap without an API key.** Light and Dark vector maps, fonts and sprites load from [one host](https://maps.bullbitcoin.com/styles). Fonts and sprites no longer make separate requests to `protomaps.github.io`. Default builds no longer require a `PROTOMAPS_KEY`.
